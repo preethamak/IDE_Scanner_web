@@ -4,6 +4,19 @@ import { researchArticles } from "@/lib/research";
 
 const BASE_URL = "https://abscissa.dev";
 
+// Small, intentionally reviewed cohort. Keep the sitemap independent of
+// registry availability and add only profiles backed by the public corpus.
+const extensionProfileIds = [
+  "amazonwebservices.aws-toolkit-vscode",
+  "atlassian.atlascode",
+  "Blackboxapp.blackbox",
+  "GitHub.codespaces",
+  "GitLab.gitlab-workflow",
+  "llvm-vs-code-extensions.vscode-clangd",
+  "mongodb.mongodb-vscode",
+  "ms-playwright.playwright",
+] as const;
+
 export default function sitemap(): MetadataRoute.Sitemap {
   const staticRoutes: Array<[string, number, MetadataRoute.Sitemap[number]["changeFrequency"]]> = [
     ["/", 1, "weekly"],
@@ -45,6 +58,9 @@ export default function sitemap(): MetadataRoute.Sitemap {
       url: `${BASE_URL}${path}`,
       changeFrequency,
       priority,
+    })),
+    ...extensionProfileIds.map(id => ({
+      url: `${BASE_URL}/extensions/${encodeURIComponent(id)}`,
     })),
     ...seoGuides.map(({ slug }) => ({
       url: `${BASE_URL}/guides/${slug}`,
