@@ -14,7 +14,12 @@ type CompareResult = ReportObject & {
   attribution?: ReportObject;
 };
 
-export default function ChangesSection({ id, current, versions }: { id: string; current: string; versions: ReportVersion[] }) {
+export function exactChangesUrl(id: string, baseline: string, current: string, scanId: string) {
+  const query = new URLSearchParams({ from: baseline, to: current, toScanId: scanId });
+  return `/api/extensions/${encodeURIComponent(id)}/compare?${query}`;
+}
+
+export default function ChangesSection({ id, current, scanId, versions }: { id: string; current: string; scanId: string; versions: ReportVersion[] }) {
   const candidates = versions.map((item) => item.version).filter((item) => item && item !== current);
   const [baseline, setBaseline] = useState(candidates[0] || "");
   const [result, setResult] = useState<CompareResult | null>(null);
@@ -24,7 +29,7 @@ export default function ChangesSection({ id, current, versions }: { id: string; 
     if (!baseline) return;
     const timer = window.setTimeout(() => {
       setState("loading");
-      void fetch(`/api/extensions/${encodeURIComponent(id)}/compare?from=${encodeURIComponent(baseline)}&to=${encodeURIComponent(current)}`)
+      void fetch(exactChangesUrl(id, baseline, current, scanId))
         .then(async (response) => {
           const body = (await response.json()) as CompareResult;
           if (!response.ok) throw new Error(String(body.error || "Comparison failed."));
@@ -34,7 +39,7 @@ export default function ChangesSection({ id, current, versions }: { id: string; 
         .catch(() => setState("error"));
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [baseline, current, id]);
+  }, [baseline, current, id, scanId]);
 
   if (!candidates.length) return <>
     <DossierSectionHead eyebrow="Release changes" title="No second analyzed version yet" detail="A comparison appears only after both versions have completed scans." />
