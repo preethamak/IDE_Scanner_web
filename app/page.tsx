@@ -1,8 +1,38 @@
 import type { Metadata } from "next";
 import AuthorityLanding from "@/app/home/AuthorityLanding";
 
-export const metadata: Metadata = { alternates: { canonical: "/" }, openGraph: { url: "/", title: "VS Code Extension Security | GuardRails by Abscissa", description: "Inspect exact VS Code extension releases, review package evidence, and monitor meaningful changes with GuardRails." } };
+const title = "VS Code Extension Security | GuardRails by Abscissa";
+const description = "Check what a VS Code extension release can access. Inspect package evidence, compare versions, and record team approvals with GuardRails.";
+const canonicalUrl = "https://abscissa.dev/";
+
+export const metadata: Metadata = {
+  title: { absolute: title },
+  description,
+  alternates: { canonical: canonicalUrl },
+  openGraph: {
+    type: "website",
+    siteName: "GuardRails by Abscissa",
+    url: canonicalUrl,
+    title,
+    description,
+  },
+  twitter: { card: "summary_large_image", title, description },
+};
+
+const website = {
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  name: "GuardRails by Abscissa",
+  alternateName: "GuardRails",
+  url: canonicalUrl,
+  description,
+};
 
 export default function HomePage() {
-  return <AuthorityLanding />;
+  return (
+    <>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(website).replace(/</g, "\\u003c") }} />
+      <AuthorityLanding />
+    </>
+  );
 }

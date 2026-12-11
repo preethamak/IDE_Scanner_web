@@ -5,7 +5,6 @@ import ExtensionSearch from "@/app/ExtensionSearch";
 import { getPublicInventory, type PublicInventoryItem } from "@/lib/productData";
 import { decisionLabel } from "@/lib/dossierPresentation";
 import styles from "./authorityLanding.module.css";
-import EvidenceDotGrid from "./EvidenceDotGrid";
 import ExtensionSignalBoard from "./ExtensionSignalBoard";
 import IdeCompatibility from "./IdeCompatibility";
 import ReleaseReviewFilm from "./ReleaseReviewFilm";
@@ -32,29 +31,20 @@ export default async function AuthorityLanding() {
   const inventory = await getPublicInventory(8);
   const review = selectPublicReview(inventory.items);
   const reviewHref = review ? publicReviewHref(review) : "/registry";
-  const productJsonLd = {
-    "@context": "https://schema.org",
-    "@type": "WebPage",
-    name: "VS Code Extension Security | GuardRails by Abscissa",
-    description: "Inspect exact VS Code extension releases, record team approvals, and review what changes in the next update.",
-    about: ["Developer security", "Team extension inventory", "Extension review", "Update monitoring"],
-  };
 
   return (
     <main className={styles.page}>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(productJsonLd) }} />
       <section className={styles.hero} aria-labelledby="landing-heading">
-        <EvidenceDotGrid className={styles.dotGrid} />
         <div className={styles.heroLayout}>
           <div className={styles.heroCopy}>
-            <span className={styles.heroKicker}>Extension security by Abscissa</span>
-            <h1 id="landing-heading">Review VS Code extensions <em>before you install.</em></h1>
+            <span className={styles.heroKicker}>GuardRails by Abscissa</span>
+            <h1 id="landing-heading">Review VS Code extensions before they run.</h1>
             <p className={styles.heroLead}>
-              See what a specific release can access. Approve a version for your team and review what changes in the next update.
+              Inspect the exact package before installing it. Record your team’s decision and compare the next update against the version you reviewed.
             </p>
             <div className={styles.heroSearch}>
               <ExtensionSearch submitLabel="Find extension" placeholder="Extension name or Marketplace URL" />
-              <p className={styles.trialHint}>Five Deep Scans every 30 days. No account required.</p>
+              <p className={styles.trialHint}>Public reports and five Deep Scans every 30 days without an account.</p>
               <div className={styles.searchExamples} aria-label="Example extension searches">
                 <span>Try</span>
                 {["GitHub Copilot", "Cline", "ESLint"].map((name) => (
@@ -62,12 +52,15 @@ export default async function AuthorityLanding() {
                 ))}
               </div>
             </div>
-            <Link className={styles.heroTextLink} href="#how">See how team reviews work</Link>
+            <div className={styles.heroLinks}>
+              <Link className={styles.heroTextLink} href="/compare">Compare releases</Link>
+              <Link className={styles.heroTextLink} href="#how">See the team review workflow</Link>
+            </div>
           </div>
           <aside className={styles.reportExample} aria-label="Public extension report">
             <div className={styles.reportTop}>
               <FileSearch size={17} aria-hidden="true" />
-              Published release report
+              Public scan evidence
             </div>
             {review ? <>
               <div className={styles.reportIdentity}>
@@ -79,7 +72,7 @@ export default async function AuthorityLanding() {
               </div>
               <div className={styles.reportFinding}>
                 <strong className={styles.outcome} data-decision={review.decision}>
-                  {review.decision === "review" ? "Review required" : decisionLabel(review.decision)}
+                  {review.decision === "review" ? "Needs review" : decisionLabel(review.decision)}
                 </strong>
                 <p>{review.decision_reason?.trim() || "Open this release’s report to see the evidence behind the result."}</p>
               </div>
@@ -91,7 +84,10 @@ export default async function AuthorityLanding() {
                   <code>{review.artifact_sha256}</code>
                 </details>
               </div>
-              <div className={styles.reportAction}><Link href={reviewHref}>Open exact-release report</Link></div>
+              <div className={styles.reportAction}>
+                <Link href={reviewHref}>Read the release report</Link>
+                <span>Scan result for this package version</span>
+              </div>
             </> : <>
               <div className={styles.reportFinding}>
                 <h2>Check the version you’re installing.</h2>
@@ -106,7 +102,7 @@ export default async function AuthorityLanding() {
       <section className={styles.demoSection} id="how" aria-labelledby="demo-heading">
         <div className={styles.demoIntro}>
           <span className={styles.sectionKicker}>Team workspace</span>
-          <h2 id="demo-heading">Your approved extension just updated.</h2>
+          <h2 id="demo-heading">An approved extension has a new release.</h2>
           <p>Compare the new release with the version you approved. Assign a reviewer and keep the decision next to the evidence.</p>
           <div className={styles.links}>
             <Link href="/workspace">Open the team workspace</Link>
@@ -123,8 +119,11 @@ export default async function AuthorityLanding() {
             <h2 id="live-evidence-heading">Start with a real release.</h2>
           </div>
           <div>
-            <p>See the behaviors GuardRails observed, the scope of the scan, and the evidence available for each published version.</p>
-            <Link href="/registry">Browse the extension registry</Link>
+            <p>Check what a release can access, which checks ran, and where the evidence is incomplete.</p>
+            <div className={styles.links}>
+              <Link href="/registry">Browse the extension registry</Link>
+              <Link href="/vscode-extension-security">How the extension scanner works</Link>
+            </div>
           </div>
         </header>
         <div className={styles.liveBoard}>

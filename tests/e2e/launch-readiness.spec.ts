@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const publicRoutes = [
-  ["/", /Review VS Code extensions before you install/i],
+  ["/", /Review VS Code extensions before they run/i],
   ["/registry", /Know what runs\s+in your editor/i],
   ["/benchmark", /A benchmark that shows what it cannot prove/i],
 ] as const;
@@ -28,4 +28,52 @@ test("launch conversion gates preserve public reports and expose the next action
   await expect(page.getByRole("link", { name: /Create your workspace/i })).toBeVisible();
   await page.goto("/monitor?extension=GitHub.copilot");
   await expect(page.getByRole("link", { name: /Create free workspace/i })).toBeVisible();
+});
+
+test("homepage search metadata and public evidence are available without JavaScript", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, javaScriptEnabled: false });
+  try {
+    const page = await context.newPage();
+    const response = await page.goto("/");
+    expect(response?.ok()).toBe(true);
+    expect(response?.headers()["x-robots-tag"] ?? "").not.toMatch(/noindex/i);
+    await expect(page).toHaveTitle("VS Code Extension Security | GuardRails by Abscissa");
+    await expect(page.locator("main h1")).toHaveCount(1);
+    await expect(page.locator('link[rel="canonical"]')).toHaveCount(1);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", /^https:\/\/abscissa\.dev\/?$/);
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", /^https:\/\/abscissa\.dev\/?$/);
+    await expect(page.locator('meta[property="og:site_name"]')).toHaveAttribute("content", "GuardRails by Abscissa");
+    const description = await page.locator('meta[name="description"]').getAttribute("content");
+    expect(description).toContain("VS Code extension release");
+    await expect(page.locator('meta[property="og:description"]')).toHaveAttribute("content", description!);
+    await expect(page.locator('meta[name="twitter:description"]')).toHaveAttribute("content", description!);
+    await expect(page.locator('meta[name="robots"][content*="noindex" i]')).toHaveCount(0);
+    const graphicUrl = await page.locator('meta[property="og:image"]').getAttribute("content");
+    expect(graphicUrl).toBeTruthy();
+    const graphicPath = new URL(graphicUrl!).pathname;
+    expect(graphicPath).toBe("/opengraph-image");
+    const graphic = await page.request.get(graphicPath);
+    expect(graphic.ok()).toBe(true);
+    expect(graphic.headers()["content-type"]).toContain("image/png");
+
+    const schema = (await page.locator('script[type="application/ld+json"]').allTextContents()).map((entry) => JSON.parse(entry));
+    expect(schema.filter((entry) => entry["@type"] === "WebSite")).toEqual([
+      expect.objectContaining({ name: "GuardRails by Abscissa", alternateName: "GuardRails", url: "https://abscissa.dev/" }),
+    ]);
+    await expect(page.getByRole("link", { name: "How the extension scanner works" })).toHaveAttribute("href", "/vscode-extension-security");
+    const report = page.getByRole("complementary", { name: "Public extension report" });
+    await expect(report.getByRole("link", { name: "Read the release report" })).toHaveAttribute("href", /^\/extensions\/[^/]+\/versions\/[^/]+\/scans\/[^/]+$/);
+    await report.getByText("Artifact details", { exact: true }).click();
+    await expect(report.getByText("Package SHA-256", { exact: true })).toBeVisible();
+    const robots = await page.request.get("/robots.txt");
+    expect(robots.ok()).toBe(true);
+    expect(await robots.text()).toMatch(/User-Agent: \*\nAllow: \//i);
+    expect(await robots.text()).toContain("Sitemap: https://abscissa.dev/sitemap.xml");
+    const sitemap = await page.request.get("/sitemap.xml");
+    expect(sitemap.ok()).toBe(true);
+    expect(await sitemap.text()).toContain("<loc>https://abscissa.dev/</loc>");
+    expect(await sitemap.text()).toContain("<loc>https://abscissa.dev/vscode-extension-security</loc>");
+  } finally {
+    await context.close();
+  }
 });
