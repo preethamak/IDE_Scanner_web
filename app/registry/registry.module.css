@@ -22,3 +22,4 @@
 .unavailable p { color: var(--muted); line-height: 1.6; }
 .unavailable a { display: inline-flex; align-items: center; gap: 8px; margin: 8px 20px 0 0; color: var(--ledger-signal-ink); font-weight: 700; }
 .unavailable svg { width: 16px; }
+.snapshot small a{color:var(--ledger-signal-ink);font-weight:750}.staleValue{color:#9c372a!important}.freshValue{color:var(--ledger-signal-ink)}

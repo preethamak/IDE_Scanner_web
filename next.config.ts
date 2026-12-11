@@ -30,6 +30,9 @@ export function getSecurityHeaders(nodeEnv = process.env.NODE_ENV) {
 }
 
 const nextConfig: NextConfig = {
+  // The local preview is opened through loopback by the shared browser. Allow
+  // both common loopback hostnames so Next's dev chunks can hydrate the UI.
+  allowedDevOrigins: ["127.0.0.1", "localhost"],
   // Standalone output is for the Docker image; Vercel does its own output tracing
   // and Next 16.3 standalone builds break Vercel's onBuildComplete nft step.
   output: process.env.VERCEL ? undefined : "standalone",

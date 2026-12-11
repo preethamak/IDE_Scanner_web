@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { getSecurityHeaders } from "../next.config";
+import nextConfig, { getSecurityHeaders } from "../next.config";
 
 function contentSecurityPolicy(nodeEnv: "development" | "production") {
   return getSecurityHeaders(nodeEnv).find((header) => header.key === "Content-Security-Policy")?.value || "";
 }
 
 describe("Content Security Policy", () => {
+  it("allows loopback dev previews to load and hydrate their Next.js chunks", () => {
+    expect(nextConfig.allowedDevOrigins).toEqual(["127.0.0.1", "localhost"]);
+  });
+
   it("allows React and development analytics to run in development only", () => {
     const policy = contentSecurityPolicy("development");
     expect(policy).toContain("'unsafe-eval'");

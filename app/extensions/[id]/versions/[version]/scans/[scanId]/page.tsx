@@ -1,5 +1,6 @@
 import type { ReportNotice } from "@/lib/admin/reportNotices";
 import ReportNoticeBanner from "@/app/ReportNoticeBanner";
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import AnalysisReport from "@/app/ExtensionDossier";
 import { getExtensionProduct, getVersionScanProduct } from "@/lib/productData";
@@ -10,6 +11,19 @@ import { serverDb } from "@/lib/supabaseServer";
 import { runtimeSupabase } from "@/lib/supabaseRuntime";
 
 export const dynamic = "force-dynamic";
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string; version: string; scanId: string }> }): Promise<Metadata> {
+  const route = await params;
+  const product = await getExtensionProduct(decodeURIComponent(route.id));
+  if (!product) return { title: "Analysis report unavailable", robots: { index: false } };
+  const name = product.extension.display_name || product.extension.id;
+  const version = decodeURIComponent(route.version);
+  return {
+    title: `${name} ${version} analysis report`,
+    description: `Security analysis report for ${name} ${version}, including exact-release evidence and observed capabilities.`,
+    alternates: { canonical: `/extensions/${product.extension.id}/versions/${version}/scans/${route.scanId}` },
+  };
+}
 
 export default async function ImmutableScanPage({
   params,
