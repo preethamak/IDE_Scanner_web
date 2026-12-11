@@ -10,10 +10,11 @@ type Props = {
   initialQuery?: string;
   onSelect?: (item: DiscoveryResult) => void;
   submitLabel?: string;
+  placeholder?: string;
   compact?: boolean;
 };
 
-export default function ExtensionSearch({ initialQuery = "", onSelect, submitLabel = "Search", compact = false }: Props) {
+export default function ExtensionSearch({ initialQuery = "", onSelect, submitLabel = "Search", placeholder = "Name, publisher.extension, Marketplace URL, or VS Code URI", compact = false }: Props) {
   const [query, setQuery] = useState(initialQuery);
   const [data, setData] = useState<DiscoveryResponse | null>(null);
   const [loading, setLoading] = useState(Boolean(initialQuery));
@@ -52,7 +53,7 @@ export default function ExtensionSearch({ initialQuery = "", onSelect, submitLab
   const relatedExtensions = data ? [...data.matching_extensions, ...data.related_extensions] : [];
   return <div className={`extensionSearch ${compact ? "compact" : ""}`}>
     <form onSubmit={(event) => { event.preventDefault(); void search(); }}>
-      <Search size={18}/><input value={query} onChange={(event) => { setQuery(event.target.value); if (error) setError(""); }} placeholder="Name, publisher.extension, Marketplace URL, or VS Code URI" aria-label="Find an extension" aria-invalid={Boolean(error)}/>
+      <Search size={18}/><input value={query} onChange={(event) => { setQuery(event.target.value); if (error) setError(""); }} placeholder={placeholder} aria-label="Find an extension" aria-invalid={Boolean(error)}/>
       <button className="button buttonDark" disabled={loading}>{loading ? "Searching…" : submitLabel}</button>
     </form>
     {loading ? <p className="discoveryLoading" role="status" aria-label="Searching the Extension Registry…">Searching the Extension Registry…</p> : null}
