@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const publicRoutes = [
-  ["/", /Know what runs in your team.s editors/i],
+  ["/", /Review VS Code extensions before you install/i],
   ["/registry", /Know what runs\s+in your editor/i],
   ["/benchmark", /A benchmark that shows what it cannot prove/i],
 ] as const;

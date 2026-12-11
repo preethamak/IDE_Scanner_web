@@ -27,6 +27,14 @@ describe("homepage public artifact selection", () => {
     expect(selectPublicReview([flagged])).toBe(flagged);
   });
 
+  it("prefers a review with a published reason over an ordinary scan or an unexplained review", () => {
+    const eslint = artifact({ extension_id: "dbaeumer.vscode-eslint" });
+    const unexplained = artifact({ decision: "review", decision_reason: " " });
+    const explained = artifact({ decision: "review", decision_reason: "This release needs a permissions review." });
+    expect(selectPublicReview([eslint, unexplained, explained])).toBe(explained);
+    expect(selectPublicReview([eslint, unexplained])).toBe(unexplained);
+  });
+
   it("keeps the exact version and scan identity in an escaped evidence link", () => {
     const item = artifact({ version: "1.2.3+build", scan_id: "scan/with space" });
     expect(publicReviewHref(item)).toBe("/extensions/publisher.extension/versions/1.2.3%2Bbuild/scans/scan%2Fwith%20space");
