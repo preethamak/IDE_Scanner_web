@@ -14,8 +14,10 @@ describe("Extension Registry product surface",()=>{
     expect(page).toContain("Version-specific");
     expect(page).toContain("A decision never silently follows an extension update.");
   });
-  it("shows useful registry health rather than only internal totals",()=>{
-    for(const label of ["Public intelligence","Exact artifacts","Needs attention","Last public refresh"]) expect(page).toContain(label);
+  it("separates the age of published reports from service status",()=>{
+    for(const label of ["Public intelligence","Exact artifacts","Needs attention","Last published analysis"]) expect(page).toContain(label);
+    expect(page).toContain("Age of the newest report shown here.");
+    expect(page).toContain("Check service status");
   });
   it("paginates the current publication instead of truncating it at the first 240 reports",()=>{
     expect(page).toContain("INVENTORY_PAGE_SIZE = 240");

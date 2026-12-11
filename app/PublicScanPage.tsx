@@ -4,7 +4,7 @@ import ExtensionSearch from "@/app/ExtensionSearch";
 import InventoryClient from "@/app/InventoryClient";
 import { getPublicAnalysisHistory, getPublicInventory } from "@/lib/productData";
 import { getPublicMetrics } from "@/lib/publicMetrics";
-import { deriveTrustTier } from "@/lib/trustTiers";
+import { publishedAnalysisAge, selectPublishedSpotlight } from "@/app/registry/registrySpotlight";
 import styles from "@/app/registry/registry.module.css";
 
 const popular = ["GitHub Copilot", "Cline", "Continue", "ESLint", "Docker"];
@@ -30,8 +30,8 @@ export default async function ExtensionRegistryPage({ searchParams }: { searchPa
   const history = historyView ? await getPublicAnalysisHistory(HISTORY_PAGE_SIZE, (page - 1) * HISTORY_PAGE_SIZE) : null;
   const reportInventory = history ? { ...inventory, items: history.items } : inventory;
   const reviewCount = inventory.totals.review + inventory.totals.blocked;
-  const spotlight = inventory.items.find((item) => item.decision === "review" || item.decision === "block") || inventory.items[0];
-  const freshness = freshnessState(inventory.totals.lastScannedAt);
+  const spotlight = selectPublishedSpotlight(inventory.items);
+  const freshness = publishedAnalysisAge(inventory.totals.lastScannedAt);
   const pageParams = new URLSearchParams();
   if (q) pageParams.set("q", q);
   if (view) pageParams.set("view", view);
@@ -54,15 +54,30 @@ export default async function ExtensionRegistryPage({ searchParams }: { searchPa
       <div><span>Public intelligence</span><strong>{inventory.totals.extensions.toLocaleString()}</strong><small>current public reports</small></div>
       <div><span>Exact artifacts</span><strong>{(metrics.exact_releases_analyzed ?? inventory.totals.releases).toLocaleString()}</strong><small>releases analyzed across history</small></div>
       <div><span>Needs attention</span><strong>{reviewCount.toLocaleString()}</strong><small>current public outcomes</small></div>
-      <div><span>Last public refresh</span><strong className={freshness.stale ? styles.staleValue : styles.freshValue}>{freshness.label}</strong><small>{freshness.stale ? <>Older than 24 hours · <Link href="/status">view service status</Link></> : "latest completed public analysis"}</small></div>
+      <div><span>Last published analysis</span><strong className={freshness.recent ? styles.freshValue : styles.staleValue}>{freshness.label}</strong><small>Age of the newest report shown here. <Link href="/status">Check service status</Link></small></div>
     </section>
 
     }
 
-    {spotlight && !q && page === 1 ? <section className={styles.signalRoom}>
-      <div className={styles.signalIntro}><span className={styles.eyebrow}><i/> Latest finding</span><h2>A recent result worth knowing about.</h2><p>One recent analysis that needs a human decision, refreshed as new releases ship.</p><Link href={`/extensions/${encodeURIComponent(spotlight.extension_id)}`}>Open the full report <ArrowRight/></Link></div>
-      <article className={styles.signalCard}><header><div><span>Current public signal</span><strong>{spotlight.display_name}</strong><code>{spotlight.extension_id}@{spotlight.version}</code></div><em className={styles[`signal${signalTone(spotlight.decision)}`]}>{deriveTrustTier(spotlight).label}</em></header><div className={styles.signalEvidence}><div><small>Why it is flagged</small><strong>{spotlight.decision_reason}</strong></div><div><span><b>{spotlight.coverage_percent}%</b> evidence coverage</span><span><b>{spotlight.severity}</b> highest severity</span><span><b>{spotlight.artifact_sha256.slice(0,12)}</b> artifact identity</span></div></div><footer><ShieldCheck/><span>Applies only to this exact release</span><Link href={`/extensions/${encodeURIComponent(spotlight.extension_id)}`}>Open report <ArrowRight/></Link></footer></article>
-    </section>:null}
+    {spotlight && !unavailable && !historyView && !q && page === 1 ? <section className={styles.signalRoom}>
+      <div className={styles.signalIntro}>
+        <span className={styles.eyebrow}><i/> Featured report</span>
+        <h2>{spotlight.needsReview ? "A release worth reviewing." : "See the evidence for one release."}</h2>
+        <p>This published analysis applies to the displayed version and package only.</p>
+        <Link href={spotlight.href}>Open the full report <ArrowRight/></Link>
+      </div>
+      <article className={styles.signalCard}>
+        <header>
+          <div><span>Published analysis</span><strong>{spotlight.item.display_name}</strong><code>{spotlight.item.extension_id}@{spotlight.item.version}</code></div>
+          <em className={styles[`signal${spotlight.tone}`]}>{spotlight.label}</em>
+        </header>
+        <div className={styles.signalEvidence}>
+          <div><small>{spotlight.needsReview ? "Why it needs review" : "Analysis summary"}</small><strong>{spotlight.item.decision_reason.trim() || "See the exact-release report for evidence and limitations."}</strong></div>
+          <div><span><b>{spotlight.item.coverage_percent}%</b> evidence coverage</span><span><b>{spotlight.item.severity}</b> highest severity</span><span><b>{spotlight.item.artifact_sha256.slice(0,12)}</b> artifact identity</span></div>
+        </div>
+        <footer><ShieldCheck/><span>Applies only to this exact release</span><Link href={spotlight.href}>Open report <ArrowRight/></Link></footer>
+      </article>
+    </section> : null}
 
     <section className={styles.catalog}>
       <header className={styles.catalogHeader}><div><span className={styles.eyebrow}><i/> {historyView ? "Published report history" : "Current public set"}</span><h2>{historyView ? <>Published<br/>releases.</> : <>Recently analyzed<br/>extensions.</>}</h2></div><p>{historyView ? "Browse reports for specific extension versions. Each report records the analyzed package and the scanner that produced its findings." : "Every report covers one exact release. Open a report to see the package identity, findings, and analysis coverage."}</p></header>
@@ -74,24 +89,4 @@ export default async function ExtensionRegistryPage({ searchParams }: { searchPa
 
     <section className={styles.trustStrip}><PackageCheck/><div><span>Version-specific</span><strong>A decision never silently follows an extension update.</strong><p>“Analyzed” describes only the analyzed artifact and available evidence. It is not a guarantee of safety.</p></div><Link href="/research">How analysis works <ArrowRight/></Link></section>
   </main>;
-}
-
-function signalTone(decision: string) { return decision === "allow" ? "Allow" : decision === "block" ? "Block" : "Review"; }
-
-function relativeTime(value: string | null) {
-  if (!value) return "Awaiting data";
-  const elapsed = Math.max(0, Date.now() - new Date(value).getTime());
-  const minutes = Math.floor(elapsed / 60_000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
-}
-
-function freshnessState(value: string | null) {
-  const label = relativeTime(value);
-  if (!value) return { label, stale: true };
-  const stale = Date.now() - new Date(value).getTime() > 24 * 60 * 60 * 1000;
-  return { label: stale ? `Stale · ${label}` : label, stale };
 }
