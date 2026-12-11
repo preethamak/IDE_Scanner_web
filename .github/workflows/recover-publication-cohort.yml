@@ -70,12 +70,13 @@ jobs:
             fi
             if d1_is_storage_capacity_error "$output"; then
               echo "::error::D1 storage capacity exceeded for $database; migration and scanner dispatch are blocked." >&2
-              return "$status"
+              return 1
             fi
             if d1_is_row_read_quota_error "$output"; then
               return 75
             fi
-            return "$status"
+            # Never forward Wrangler's status as our internal quota sentinel.
+            return 1
           }
           echo "available=true" >> "$GITHUB_OUTPUT"
           for database in abscissa-registry abscissa-scan-data; do
