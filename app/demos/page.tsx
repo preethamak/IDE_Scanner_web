@@ -10,16 +10,20 @@ export const metadata: Metadata = {
 
 const demos = [
   {
+    id: "release-review",
     title: "Review a release change.",
     description: "Watch a release move from monitoring to review, with its evidence and decision kept together.",
     src: "/demos/guardrails-product-overview.mp4",
+    poster: "/demos/guardrails-product-overview-poster.jpg",
   },
   {
+    id: "local-extensions",
     title: "Audit local extensions",
     description: "See the GuardRails CLI inventory and local-analysis workflow.",
     src: "/demos/guardrails-cli-demo.mp4",
   },
   {
+    id: "permission-change",
     title: "Spot a permission change",
     description: "Compare a new version against the approved baseline.",
     src: "/demos/guardrails-permission-diff-demo.mp4",
@@ -37,13 +41,21 @@ export default function DemosPage() {
       <section className={styles.grid}>
         {demos.map((demo) => (
           <article className={styles.card} key={demo.src}>
-            <video autoPlay muted loop playsInline controls preload="metadata">
+            <video
+              aria-labelledby={`demo-${demo.id}-title`}
+              aria-describedby={`demo-${demo.id}-description`}
+              poster={"poster" in demo ? demo.poster : undefined}
+              muted
+              playsInline
+              controls
+              preload="metadata"
+            >
               <source src={demo.src} type="video/mp4" />
               Your browser does not support video playback.
             </video>
             <div className={styles.cardCopy}>
-              <h2>{demo.title}</h2>
-              <p>{demo.description}</p>
+              <h2 id={`demo-${demo.id}-title`}>{demo.title}</h2>
+              <p id={`demo-${demo.id}-description`}>{demo.description}</p>
             </div>
           </article>
         ))}
