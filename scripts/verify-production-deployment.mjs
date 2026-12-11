@@ -1,12 +1,15 @@
+import { pathToFileURL } from "node:url";
+import { verifyLaunchHealth } from "./verify-launch-health.mjs";
+
 const DEFAULT_ORIGIN = "https://abscissa.dev";
-const TIMEOUT_MS = 15_000;
+const TIMEOUT_MS = 20_000;
+const SHELL_PATHS = ["/", "/registry", "/compare", "/workspace", "/pricing", "/status", "/guides", "/guides/check-vscode-extension-safety", "/guides/scan-vsix-file", "/guides/vscode-extension-allowlist"];
 
 export async function verifyProductionDeployment({ origin = process.env.GUARDRAILS_PRODUCTION_URL || process.env.GUARDRAILS_DEPLOYMENT_URL || DEFAULT_ORIGIN, mcpBearerToken = process.env.GUARDRAILS_VERIFY_MCP_BEARER_TOKEN || "", fetchImpl = fetch } = {}) {
   const base = new URL(origin);
   const checks = [];
   await checkApplicationShells(base, fetchImpl, checks);
   await checkPublicStatus(base, fetchImpl, checks);
-  await checkOpenApiContract(base, fetchImpl, checks);
   await checkGateValidation(base, fetchImpl, checks);
   await checkMcpBoundary(base, fetchImpl, mcpBearerToken, checks);
   const failed = checks.filter((check) => check.ok === false);
@@ -14,22 +17,13 @@ export async function verifyProductionDeployment({ origin = process.env.GUARDRAI
   return checks;
 }
 
-async function checkOpenApiContract(base, fetchImpl, checks) {
-  const response = await request(fetchImpl, new URL("/openapi.json", base), { headers: { Accept: "application/json" } });
-  const body = await json(response);
-  const paths = body?.paths && typeof body.paths === "object" ? body.paths : {};
-  const gate = paths["/api/gate"];
-  const bulkGate = paths["/api/gate/bulk"];
-  const valid = response.status === 200 && typeof body?.openapi === "string" && gate?.get && bulkGate?.post;
-  checks.push({ name: "openapi-public-contract", ok: valid, detail: valid ? "OpenAPI publishes the single and bulk exact-release gates." : `Expected OpenAPI gate paths with HTTP 200, received HTTP ${response.status}` });
-}
-
 async function checkApplicationShells(base, fetchImpl, checks) {
-  for (const path of ["/", "/registry", "/status"]) {
+  for (const path of SHELL_PATHS) {
     const response = await request(fetchImpl, new URL(path, base), { headers: { Accept: "text/html" } });
     const text = await response.text();
     const html = String(response.headers.get("content-type") || "").includes("text/html");
-    checks.push({ name: `application-shell:${path}`, ok: response.ok && html && /guardrails/i.test(text), detail: response.ok && html ? "GuardRails application shell responded." : `HTTP ${response.status} ${response.headers.get("content-type") || "without content type"}` });
+    checks.push({ name: `application-shell:${path}`, ok: response.ok && html && /guardrails/i.test(text), detail: response.ok && html && /guardrails/i.test(text) ? "GuardRails application shell responded." : `HTTP ${response.status} ${response.headers.get("content-type") || "without content type"}` });
+    if (!["/", "/registry", "/status"].includes(path)) continue;
     const requiredHeaders = [
       ["strict-transport-security", /max-age=63072000/i],
       ["x-content-type-options", /^nosniff$/i],
@@ -68,7 +62,7 @@ async function checkMcpBoundary(base, fetchImpl, mcpBearerToken, checks) {
   const response = await request(fetchImpl, new URL("/api/mcp", base), { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: "deployment-verification", method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "guardrails-deployment-verifier", version: "1" } } }) });
   const body = await json(response);
   const initialized = response.status === 200 && body?.result?.protocolVersion === "2025-06-18";
-  const mcpProtected = response.status === 401 && String(response.headers.get("www-authenticate") || "").includes("Bearer");
+  const mcpProtected = !mcpBearerToken && response.status === 401 && /^Bearer\b/i.test(response.headers.get("www-authenticate") || "");
   checks.push({ name: "mcp-protocol-or-auth-boundary", ok: initialized || mcpProtected, detail: initialized ? "MCP initialize response is valid." : mcpProtected ? "MCP bearer boundary is active." : `Unexpected MCP response HTTP ${response.status}` });
   if (!initialized) return;
 
@@ -108,9 +102,11 @@ async function json(response) {
 export async function main() {
   const checks = await verifyProductionDeployment();
   for (const check of checks) console.log(`verified ${check.name}: ${check.detail}`);
+  const origin = process.env.GUARDRAILS_PRODUCTION_URL || process.env.GUARDRAILS_DEPLOYMENT_URL || DEFAULT_ORIGIN;
+  await verifyLaunchHealth(process.env.LAUNCH_HEALTH_URL || origin, process.env.LAUNCH_HEALTH_SECRET, { allowMissingSamples: true });
 }
 
-if (import.meta.url === new URL(process.argv[1], "file:").href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

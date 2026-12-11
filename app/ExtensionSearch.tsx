@@ -10,10 +10,11 @@ type Props = {
   initialQuery?: string;
   onSelect?: (item: DiscoveryResult) => void;
   submitLabel?: string;
+  placeholder?: string;
   compact?: boolean;
 };
 
-export default function ExtensionSearch({ initialQuery = "", onSelect, submitLabel = "Search", compact = false }: Props) {
+export default function ExtensionSearch({ initialQuery = "", onSelect, submitLabel = "Search", placeholder = "Name, publisher.extension, Marketplace URL, or VS Code URI", compact = false }: Props) {
   const [query, setQuery] = useState(initialQuery);
   const [data, setData] = useState<DiscoveryResponse | null>(null);
   const [loading, setLoading] = useState(Boolean(initialQuery));
@@ -22,7 +23,13 @@ export default function ExtensionSearch({ initialQuery = "", onSelect, submitLab
 
   async function search(value = query) {
     const clean = value.trim();
-    if (!clean) return;
+    if (!clean) {
+      request.current?.abort();
+      setLoading(false);
+      setData(null);
+      setError("Please enter an extension name");
+      return;
+    }
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -43,19 +50,19 @@ export default function ExtensionSearch({ initialQuery = "", onSelect, submitLab
   }, [initialQuery]);
   const profileHref = (item: DiscoveryResult) => `/extensions/${encodeURIComponent(item.extension_id)}`;
   const open = (item: DiscoveryResult) => onSelect ? <button type="button" onClick={() => onSelect(item)}>Choose release <ArrowRight size={15}/></button> : <Link className="discoveryProfileLink" href={profileHref(item)} aria-label={`Open ${item.display_name} extension profile`}>Open profile <ArrowRight size={15}/></Link>;
+  const relatedExtensions = data ? [...data.matching_extensions, ...data.related_extensions] : [];
   return <div className={`extensionSearch ${compact ? "compact" : ""}`}>
     <form onSubmit={(event) => { event.preventDefault(); void search(); }}>
-      <Search size={18}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name, publisher.extension, Marketplace URL, or VS Code URI" aria-label="Find an extension"/>
+      <Search size={18}/><input value={query} onChange={(event) => { setQuery(event.target.value); if (error) setError(""); }} placeholder={placeholder} aria-label="Find an extension" aria-invalid={Boolean(error)}/>
       <button className="button buttonDark" disabled={loading}>{loading ? "Searching…" : submitLabel}</button>
     </form>
-    {loading ? <p className="discoveryLoading" role="status">Searching the Extension Registry…</p> : null}
-    {error ? <p className="discoveryError">{error}</p> : null}
+    {loading ? <p className="discoveryLoading" role="status" aria-label="Searching the Extension Registry…">Searching the Extension Registry…</p> : null}
+    {error ? <p className="discoveryError" role="alert">{error}</p> : null}
     {data ? <div className="discoveryResults" aria-live="polite">
       {data.matching_publishers?.length ? <section className="publisherMatches"><span>Publisher</span>{data.matching_publishers.map((publisher) => <Link key={`${publisher.registry}-${publisher.publisher}`} href={`/publishers/${encodeURIComponent(publisher.publisher)}`}><UsersRound/><div><strong>{publisher.display_name}{publisher.verified ? <BadgeCheck aria-label="Verified Marketplace publisher"/> : null}</strong><small>@{publisher.publisher} · View published extensions</small></div><ArrowRight/></Link>)}</section> : null}
       {data.exact_match ? <ResultGroup label={data.exact_match.match_reason === "exact_identity" ? "Exact identity match" : "Exact extension name"} items={[data.exact_match]} action={open}/> : <p className="exactMiss">No exact match for <code>{data.query}</code>. Related extensions are shown below; choose a release explicitly.</p>}
-      {data.matching_extensions.length ? <ResultGroup label="Matching extensions" items={data.matching_extensions} action={open}/> : null}
-      {data.related_extensions.length ? <ResultGroup label="Related extensions" items={data.related_extensions} action={open}/> : null}
-      {!data.exact_match && !data.matching_extensions.length && !data.related_extensions.length ? <p className="exactMiss">No registry results were returned. This is distinct from a provider failure.</p> : null}
+      {relatedExtensions.length ? <ResultGroup label="Related extensions" items={relatedExtensions} action={open}/> : null}
+      {!data.exact_match && !relatedExtensions.length ? <p className="discoveryError" role="alert">Please enter an extension name</p> : null}
     </div> : null}
   </div>;
 }

@@ -1,3 +1,4 @@
+import { observedFetch } from "@/lib/admin/telemetry";
 import type { MarketplaceSearchResult } from "@/lib/types";
 import { DEFAULT_DEEP_SCAN_SUPPORT_REASON } from "@/lib/deepScanSupport";
 
@@ -19,11 +20,15 @@ export async function searchMarketplace(query: string, limit = 50): Promise<Mark
     const exact = await resolveExactExtension(exactId);
     if (exact) return [exact];
   }
+  // Search a larger provider page than the final UI result count. Newly
+  // published extensions often have low install counts and are easy to miss
+  // when the Marketplace relevance page is truncated too early.
+  const providerLimit = Math.min(100, Math.max(50, limit));
   // Search both public registries. A result in one catalog must not hide a
   // valid extension from the other one.
   const [marketplace, openVsx] = await Promise.allSettled([
-    searchVsMarketplace(query, limit),
-    searchOpenVsx(query, limit),
+    searchVsMarketplace(query, providerLimit),
+    searchOpenVsx(query, providerLimit),
   ]);
   const combined = [
     ...(marketplace.status === "fulfilled" ? marketplace.value : []),
@@ -34,7 +39,51 @@ export async function searchMarketplace(query: string, limit = 50): Promise<Mark
   if (marketplace.status === "rejected" && openVsx.status === "rejected") {
     throw new Error("Neither VS Marketplace nor Open VSX could be reached.");
   }
+
+  // Marketplace's text index is inconsistent for newly published or low-install
+  // extensions, especially when the query spacing differs from display_name.
+  // Retry only when the first response did not contain a name-equivalent item;
+  // this keeps the common path at two provider requests while rescuing queries
+  // such as "VyperGuard" -> "Vyper Guard".
+  const hasNameEquivalent = [...unique.values()].some((item) => compactSearchText(item.display_name) === compactSearchText(query));
+  if (!hasNameEquivalent) {
+    const fallbackQueries = marketplaceSearchVariants(query);
+    const fallbackResults = await Promise.allSettled(fallbackQueries.map((variant) => searchVsMarketplace(variant, providerLimit)));
+    for (const result of fallbackResults) {
+      if (result.status === "fulfilled") {
+        for (const item of result.value) if (!unique.has(item.extension_id.toLowerCase())) unique.set(item.extension_id.toLowerCase(), item);
+      }
+    }
+  }
+
   return [...unique.values()].sort((left, right) => relevance(right, query) - relevance(left, query)).slice(0, limit);
+}
+
+function marketplaceSearchVariants(query: string): string[] {
+  const clean = query.trim();
+  const variants = new Set<string>();
+  const add = (value: string) => {
+    const candidate = value.trim();
+    if (candidate && candidate.toLocaleLowerCase() !== clean.toLocaleLowerCase()) variants.add(candidate);
+  };
+  const spacedCamelCase = clean.replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2");
+  add(spacedCamelCase);
+  // Split after camel-case expansion as well as punctuation. For example,
+  // "VyperGuard" must also search "Vyper" so a low-install extension can be
+  // recovered from the Marketplace's token-ranked results.
+  const words = spacedCamelCase.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.length > 1) {
+    add(words.join(""));
+    add(words.join("-"));
+    // Searching individual meaningful terms recovers low-install extensions
+    // when the Marketplace does not rank the full multi-word phrase highly.
+    for (const word of words) if (word.length > 2) add(word);
+  }
+  return [...variants];
+}
+
+function compactSearchText(value: string): string {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
 async function searchVsMarketplace(query: string, limit: number): Promise<MarketplaceSearchResult[]> {
@@ -251,5 +300,7 @@ const REGISTRY_TIMEOUT_MS = 3_500;
 
 async function registryFetch(input: RequestInfo | URL, init: RequestInit): Promise<Response> {
   const signal = AbortSignal.timeout(REGISTRY_TIMEOUT_MS);
-  return fetch(input, { ...init, signal });
+  const provider = String(input).startsWith("https://open-vsx.org/") ? "openvsx" : "marketplace";
+  return observedFetch(provider, "registry_lookup", input, { ...init, signal });
 }
+

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowUpRight, BadgeCheck, CalendarClock, CheckCircle2, Search, ShieldAlert, SlidersHorizontal } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ExtensionIcon from "@/app/ExtensionIcon";
 import { deriveTrustTier } from "@/lib/trustTiers";
 import type { PublicInventory, PublicInventoryItem } from "@/lib/productData";
@@ -11,14 +11,15 @@ import styles from "@/app/registry/registry.module.css";
 const outcomes = ["all", "allow", "review", "block", "incomplete"] as const;
 const severities = ["all", "critical", "high", "medium", "low", "info"] as const;
 const labels = { allow: "Analyzed", review: "Attention", block: "Flagged by policy", incomplete: "Analysis pending" } as const;
+type InventorySort = "recent" | "severity" | "name";
 // Rendering every report at once produced a ~37,000px page. Page in batches.
 const PAGE_SIZE = 24;
 
-export default function InventoryClient({ inventory, totalCount, resultDescription }: { inventory: PublicInventory; totalCount?: number; resultDescription?: string }) {
-  const [query, setQuery] = useState("");
-  const [outcome, setOutcome] = useState<(typeof outcomes)[number]>("all");
-  const [severity, setSeverity] = useState<(typeof severities)[number]>("all");
-  const [sort, setSort] = useState<"recent"|"severity"|"name">("recent");
+export default function InventoryClient({ inventory, totalCount, resultDescription, initialQuery = "", initialOutcome = "all", initialSeverity = "all", initialSort = "recent" }: { inventory: PublicInventory; totalCount?: number; resultDescription?: string; initialQuery?: string; initialOutcome?: (typeof outcomes)[number]; initialSeverity?: (typeof severities)[number]; initialSort?: InventorySort }) {
+  const [query, setQuery] = useState(initialQuery);
+  const [outcome, setOutcome] = useState<(typeof outcomes)[number]>(initialOutcome);
+  const [severity, setSeverity] = useState<(typeof severities)[number]>(initialSeverity);
+  const [sort, setSort] = useState<InventorySort>(initialSort);
   const rows = useMemo(() => inventory.items.filter((item) => {
     const matchesText = `${item.display_name} ${item.extension_id} ${item.publisher}`.toLowerCase().includes(query.trim().toLowerCase());
     return matchesText && (outcome === "all" || item.decision === outcome) && (severity === "all" || item.severity.toLowerCase() === severity);
@@ -29,6 +30,16 @@ export default function InventoryClient({ inventory, totalCount, resultDescripti
   const [prevFilterKey, setPrevFilterKey] = useState(filterKey);
   if (prevFilterKey !== filterKey) { setPrevFilterKey(filterKey); setVisible(PAGE_SIZE); }
   const shown = rows.slice(0, visible);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (query.trim()) params.set("filter", query.trim()); else params.delete("filter");
+    if (outcome !== "all") params.set("outcome", outcome); else params.delete("outcome");
+    if (severity !== "all") params.set("severity", severity); else params.delete("severity");
+    if (sort !== "recent") params.set("sort", sort); else params.delete("sort");
+    const next = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${next ? `?${next}` : ""}${window.location.hash}`);
+  }, [outcome, query, severity, sort]);
 
   return <>
     <div className={styles.controls}>
