@@ -210,7 +210,7 @@ export default function AnalysisReport({ data, signedIn = false }: Props & { sig
             />
           ) : null}
           {active === "changes" ? (
-            <ChangesSection id={id} current={version} versions={versions} />
+            <ChangesSection id={id} current={version} scanId={scan.id} versions={versions} />
           ) : null}
           {active === "alerts" ? (
             <AlertsSection
