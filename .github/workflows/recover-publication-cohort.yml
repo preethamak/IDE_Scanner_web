@@ -52,6 +52,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 26e873c5d55e5e386df482c9dbe8bcd7
         run: |
+          source scripts/lib/cloudflare-d1-errors.sh
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "CLOUDFLARE_API_TOKEN is required before the publication cohort can run."
             exit 1
@@ -67,10 +68,15 @@ jobs:
             if [ "$status" -eq 0 ]; then
               return 0
             fi
-            if grep -Eqi 'code: 7500|daily row[- ]read limit|free tier daily row reads' <<< "$output"; then
+            if d1_is_storage_capacity_error "$output"; then
+              echo "::error::D1 storage capacity exceeded for $database; migration and scanner dispatch are blocked." >&2
+              return 1
+            fi
+            if d1_is_row_read_quota_error "$output"; then
               return 75
             fi
-            return "$status"
+            # Never forward Wrangler's status as our internal quota sentinel.
+            return 1
           }
           echo "available=true" >> "$GITHUB_OUTPUT"
           for database in abscissa-registry abscissa-scan-data; do
@@ -160,6 +166,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: 26e873c5d55e5e386df482c9dbe8bcd7
           CLOUDFLARE_SCAN_DATABASE: abscissa-scan-data
         run: |
+          source scripts/lib/cloudflare-d1-errors.sh
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "CLOUDFLARE_API_TOKEN is required to inspect the active release."
             exit 1
@@ -172,14 +179,20 @@ jobs:
           status=$?
           set -e
           if [ "$status" -ne 0 ]; then
-            if grep -Eq 'code: 7500|daily row read limit' "$error_file"; then
+            error_output=$(cat "$error_file")
+            rm -f "$error_file"
+            if d1_is_storage_capacity_error "$error_output"; then
+              echo "::error::D1 storage capacity exceeded for $CLOUDFLARE_SCAN_DATABASE; cannot verify the active release." >&2
+            fi
+            if d1_is_row_read_quota_error "$error_output"; then
               echo "D1 row-read quota is still exhausted; the next recovery window will retry."
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            cat "$error_file"
+            printf '%s\n' "$error_output" >&2
             exit "$status"
           fi
+          rm -f "$error_file"
           active_result=$(ACTIVE_JSON="$active_json" node <<'NODE'
           const payload = JSON.parse(process.env.ACTIVE_JSON || "[]");
           const row = payload.flatMap((item) => item.results || [])[0] || {};
