@@ -66,8 +66,12 @@ function marketplaceSearchVariants(query: string): string[] {
     const candidate = value.trim();
     if (candidate && candidate.toLocaleLowerCase() !== clean.toLocaleLowerCase()) variants.add(candidate);
   };
-  add(clean.replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2"));
-  const words = clean.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const spacedCamelCase = clean.replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2");
+  add(spacedCamelCase);
+  // Split after camel-case expansion as well as punctuation. For example,
+  // "VyperGuard" must also search "Vyper" so a low-install extension can be
+  // recovered from the Marketplace's token-ranked results.
+  const words = spacedCamelCase.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   if (words.length > 1) {
     add(words.join(""));
     add(words.join("-"));
