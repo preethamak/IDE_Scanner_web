@@ -1,0 +1,45 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const workflow = readFileSync(new URL("../.github/workflows/recover-publication-cohort.yml", import.meta.url), "utf8");
+const start = "      - name: Apply pending D1 claim indexes before scanning";
+const end = "      - name: Replay the completed canary callback";
+const migration = workflow.slice(workflow.indexOf(start), workflow.indexOf(end))
+  .split("        run: |\n")[1]
+  .split("\n")
+  .map((line) => line.slice(10))
+  .join("\n");
+
+function runMigration(output) {
+  const mock = 'npx() { printf "%s\\n" "$MOCK_D1_ERROR" >&2; return 1; }';
+  return spawnSync("bash", ["-e", "-o", "pipefail", "-c", mock + "\n" + migration], {
+    cwd: new URL("../", import.meta.url),
+    encoding: "utf8",
+    env: { ...process.env, CLOUDFLARE_API_TOKEN: "unused-test-token", GITHUB_OUTPUT: "/dev/stdout", MOCK_D1_ERROR: output },
+  });
+}
+
+describe("D1 migration failure in publication recovery", () => {
+  it("fails visibly when D1 cannot create the index due to database capacity", () => {
+    const result = runMigration("Exceeded maximum DB size [code: 7500]");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("D1 storage capacity exceeded for abscissa-registry");
+    expect(result.stdout).not.toContain("deferring the scan cohort");
+    expect(result.stdout).not.toContain("available=false");
+  });
+
+  it("still defers when D1 explicitly reports the temporary row-read limit", () => {
+    const result = runMigration("Free tier daily row reads limit reached [code: 7500]");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("available=false");
+    expect(result.stdout).toContain("deferring the scan cohort");
+  });
+
+  it("does not defer unclassified errors that share code 7500", () => {
+    const result = runMigration("Unclassified request failure [code: 7500]");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("D1 migration failed for abscissa-registry");
+    expect(result.stdout).not.toContain("available=false");
+  });
+});
