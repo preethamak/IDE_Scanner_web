@@ -11,12 +11,12 @@ const migration = workflow.slice(workflow.indexOf(start), workflow.indexOf(end))
   .map((line) => line.slice(10))
   .join("\n");
 
-function runMigration(output) {
-  const mock = 'npx() { printf "%s\\n" "$MOCK_D1_ERROR" >&2; return 1; }';
+function runMigration(output, exitCode = 1) {
+  const mock = 'npx() { printf "%s\\n" "$MOCK_D1_ERROR" >&2; return "$MOCK_D1_EXIT_CODE"; }';
   return spawnSync("bash", ["-e", "-o", "pipefail", "-c", mock + "\n" + migration], {
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
-    env: { ...process.env, CLOUDFLARE_API_TOKEN: "unused-test-token", GITHUB_OUTPUT: "/dev/stdout", MOCK_D1_ERROR: output },
+    env: { ...process.env, CLOUDFLARE_API_TOKEN: "unused-test-token", GITHUB_OUTPUT: "/dev/stdout", MOCK_D1_ERROR: output, MOCK_D1_EXIT_CODE: String(exitCode) },
   });
 }
 
@@ -37,7 +37,7 @@ describe("D1 migration failure in publication recovery", () => {
   });
 
   it("does not defer unclassified errors that share code 7500", () => {
-    const result = runMigration("Unclassified request failure [code: 7500]");
+    const result = runMigration("Unclassified request failure [code: 7500]", 75);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("D1 migration failed for abscissa-registry");
     expect(result.stdout).not.toContain("available=false");
