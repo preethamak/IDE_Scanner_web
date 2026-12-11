@@ -82,9 +82,9 @@ describe("registry published spotlight", () => {
     expect(selectPublishedSpotlight([analyzed])).toMatchObject({ label: "Analyzed", needsReview: false });
   });
 
-  it("shows age of older analysis without calling discovery unhealthy, and handles missing dates", () => {
+  it("labels old publication as stale without calling discovery unhealthy, and handles missing dates", () => {
     const now = Date.parse("2026-12-11T00:00:00Z");
-    expect(publishedAnalysisAge("2026-09-30T00:00:00Z", now)).toEqual({ label: "72d ago", recent: false });
+    expect(publishedAnalysisAge("2026-09-30T00:00:00Z", now)).toEqual({ label: "Stale · 72d ago", recent: false });
     expect(publishedAnalysisAge("2026-12-10T23:00:00Z", now)).toEqual({ label: "1h ago", recent: true });
     expect(publishedAnalysisAge(null, now)).toEqual({ label: "Awaiting data", recent: false });
     expect(publishedAnalysisAge("invalid", now)).toEqual({ label: "Awaiting data", recent: false });

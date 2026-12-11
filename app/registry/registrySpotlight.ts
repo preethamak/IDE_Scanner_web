@@ -30,5 +30,6 @@ export function publishedAnalysisAge(value: string | null, now = Date.now()) {
   const minutes = Math.floor(elapsed / 60_000);
   const hours = Math.floor(minutes / 60);
   const label = minutes < 1 ? "Just now" : minutes < 60 ? `${minutes}m ago` : hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
-  return { label, recent: elapsed <= 24 * 60 * 60_000 };
+  const recent = elapsed <= 24 * 60 * 60_000;
+  return { label: recent ? label : `Stale · ${label}`, recent };
 }
