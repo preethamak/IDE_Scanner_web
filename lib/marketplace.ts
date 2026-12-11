@@ -45,7 +45,10 @@ export async function searchMarketplace(query: string, limit = 50): Promise<Mark
   // Retry only when the first response did not contain a name-equivalent item;
   // this keeps the common path at two provider requests while rescuing queries
   // such as "VyperGuard" -> "Vyper Guard".
-  const hasNameEquivalent = [...unique.values()].some((item) => compactSearchText(item.display_name) === compactSearchText(query));
+  const compactQuery = compactSearchText(query);
+  const matchesDisplayName = (item: MarketplaceSearchResult) =>
+    Boolean(compactQuery) && compactSearchText(item.display_name) === compactQuery;
+  const hasNameEquivalent = [...unique.values()].some(matchesDisplayName);
   if (!hasNameEquivalent) {
     const fallbackQueries = marketplaceSearchVariants(query);
     const fallbackResults = await Promise.allSettled(fallbackQueries.map((variant) => searchVsMarketplace(variant, providerLimit)));
@@ -56,7 +59,17 @@ export async function searchMarketplace(query: string, limit = 50): Promise<Mark
     }
   }
 
-  return [...unique.values()].sort((left, right) => relevance(right, query) - relevance(left, query)).slice(0, limit);
+  // Discovery labels exact names after this cap. Keep recovered name matches
+  // ahead of popularity so a broad fallback cannot evict the intended result.
+  const normalizedId = exactId?.toLowerCase();
+  const exactPriority = (item: MarketplaceSearchResult) =>
+    normalizedId
+      ? Number(item.extension_id.toLowerCase() === normalizedId)
+      : Number(matchesDisplayName(item));
+
+  return [...unique.values()]
+    .sort((left, right) => exactPriority(right) - exactPriority(left) || relevance(right, query) - relevance(left, query))
+    .slice(0, limit);
 }
 
 function marketplaceSearchVariants(query: string): string[] {
