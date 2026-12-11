@@ -102,7 +102,7 @@ describe("listMarketplaceVersions", () => {
       const body = JSON.parse(String(init?.body));
       const query = body.filters[0].criteria[0].value as string;
       marketplaceQueries.push(query);
-      const extension = query === "Secure Lint Pro" ? {
+      const extension = query === "Secure Lint Pro" || query === "Secure" ? {
         extensionName: "secure-lint-pro",
         displayName: "Secure Lint Pro",
         publisher: { publisherName: "ExamplePublisher" },
@@ -113,7 +113,7 @@ describe("listMarketplaceVersions", () => {
 
     const results = await searchMarketplace("SecureLintPro");
     expect(results).toEqual(expect.arrayContaining([expect.objectContaining({ extension_id: "ExamplePublisher.secure-lint-pro" })]));
-    expect(marketplaceQueries).toEqual(expect.arrayContaining(["SecureLintPro", "Secure Lint Pro"]));
+    expect(marketplaceQueries).toEqual(expect.arrayContaining(["SecureLintPro", "Secure Lint Pro", "Secure"]));
   });
 
   it("supports Visual Studio VSIX packages for Deep Scan", async () => {
