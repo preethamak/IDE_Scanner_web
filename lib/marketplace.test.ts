@@ -93,6 +93,29 @@ describe("listMarketplaceVersions", () => {
     );
   });
 
+  it("falls back to normalized variants for any newly published Marketplace extension", async () => {
+    const marketplaceQueries: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("open-vsx.org")) {
+        return { ok: true, json: async () => ({ extensions: [] }) };
+      }
+      const body = JSON.parse(String(init?.body));
+      const query = body.filters[0].criteria[0].value as string;
+      marketplaceQueries.push(query);
+      const extension = query === "Secure Lint Pro" || query === "Secure" ? {
+        extensionName: "secure-lint-pro",
+        displayName: "Secure Lint Pro",
+        publisher: { publisherName: "ExamplePublisher" },
+        versions: [{ version: "1.0.0" }],
+      } : null;
+      return { ok: true, json: async () => ({ results: [{ extensions: extension ? [extension] : [] }] }) };
+    }));
+
+    const results = await searchMarketplace("SecureLintPro");
+    expect(results).toEqual(expect.arrayContaining([expect.objectContaining({ extension_id: "ExamplePublisher.secure-lint-pro" })]));
+    expect(marketplaceQueries).toEqual(expect.arrayContaining(["SecureLintPro", "Secure Lint Pro", "Secure"]));
+  });
+
   it("supports Visual Studio VSIX packages for Deep Scan", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
@@ -143,3 +166,4 @@ describe("listMarketplaceVersions", () => {
     expect(body.filters[0].criteria).toEqual([{ filterType: 18, value: "GitHub" }]);
   });
 });
+

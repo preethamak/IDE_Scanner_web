@@ -1,151 +1,188 @@
 import Link from "next/link";
-import { ArrowRight, ArrowUpRight } from "lucide-react";
+import { FileSearch, GitCompareArrows, ShieldCheck } from "lucide-react";
+import ExtensionIcon from "@/app/ExtensionIcon";
 import ExtensionSearch from "@/app/ExtensionSearch";
+import { getPublicInventory, type PublicInventoryItem } from "@/lib/productData";
+import { decisionLabel } from "@/lib/dossierPresentation";
 import styles from "./authorityLanding.module.css";
+import ExtensionSignalBoard from "./ExtensionSignalBoard";
+import IdeCompatibility from "./IdeCompatibility";
 import ReleaseReviewFilm from "./ReleaseReviewFilm";
 import TrustProof from "./TrustProof";
-import IdeCompatibility from "./IdeCompatibility";
-import ExtensionSignalBoard from "./ExtensionSignalBoard";
-import { getPublicInventory } from "@/lib/productData";
+
+// A preview must link to a completed scan of the exact displayed package.
+export function selectPublicReview(items: PublicInventoryItem[]) {
+  const complete = items.filter((item) => item.scan_id && item.extension_id &&
+    item.version.trim() && !["latest", "unknown"].includes(item.version.trim().toLowerCase()) &&
+    /^[a-f0-9]{64}$/i.test(item.artifact_sha256) && ["allow", "review", "block"].includes(item.decision) &&
+    Number.isFinite(item.coverage_percent) && item.coverage_percent >= 0 && item.coverage_percent <= 100);
+
+  return complete.find((item) => item.decision === "review" && item.decision_reason?.trim()) ||
+    complete.find((item) => item.decision === "review") ||
+    complete.find((item) => item.extension_id === "dbaeumer.vscode-eslint") ||
+    complete[0] || null;
+}
+
+export function publicReviewHref(item: PublicInventoryItem) {
+  return `/extensions/${encodeURIComponent(item.extension_id)}/versions/${encodeURIComponent(item.version)}/scans/${encodeURIComponent(item.scan_id)}`;
+}
 
 export default async function AuthorityLanding() {
   const inventory = await getPublicInventory(8);
-  const productJsonLd = {
-    "@context": "https://schema.org",
-    "@type": "WebPage",
-    name: "GuardRails | IDE extension intelligence",
-    description: "GuardRails helps developers and security teams inspect exact IDE extension releases, monitor meaningful changes, and keep evidence attached to software decisions.",
-    about: ["IDE extension security", "software supply-chain risk", "release monitoring", "developer tooling"],
-  };
+  const review = selectPublicReview(inventory.items);
+  const reviewHref = review ? publicReviewHref(review) : "/registry";
 
-  return <main className={`${styles.page} productLanding`}>
-    <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(productJsonLd) }} />
-    <section className={`${styles.hero} productLandingHero`}>
-      <div className={styles.heroTopline}>
-        <span className={styles.heroKicker}><i /> Extension intelligence for the software you install</span>
-        <span className={styles.heroIssue}>Issue 01 <b>·</b> Before install</span>
-      </div>
-      <div className={`${styles.heroLayout} productLandingHeroGrid`}>
-        <div className={`${styles.heroCopy} productLandingCopy`}>
-          <h1>Know what an extension can do <em>before you let it in.</em></h1>
-          <p className={styles.heroLead}>GuardRails turns every release into a clear install decision: what changed, what it can reach, and whether the evidence supports a yes.</p>
-          <div className={styles.heroSearch}>
-            <span className={styles.heroSearchLabel}>Search Marketplace / Open VSX</span>
-            <ExtensionSearch submitLabel="Check extension" />
-            <p className={styles.trialHint}>Five Deep Scans per 30 days. No account required.</p>
-            <div className={styles.searchExamples} aria-label="Example extension searches">
-              <span>Try:</span>{["GitHub Copilot", "Cline", "ESLint"].map((name) => <Link key={name} href={`/registry?q=${encodeURIComponent(name)}`}>{name}</Link>)}
+  return (
+    <main className={styles.page}>
+      <section className={styles.hero} aria-labelledby="landing-heading">
+        <div className={styles.heroLayout}>
+          <div className={styles.heroCopy}>
+            <span className={styles.heroKicker}>GuardRails by Abscissa</span>
+            <h1 id="landing-heading">Review VS Code extensions before they run.</h1>
+            <p className={styles.heroLead}>
+              Inspect the exact package before installing it. Record your team’s decision and compare the next update against the version you reviewed.
+            </p>
+            <div className={styles.heroSearch}>
+              <ExtensionSearch submitLabel="Find extension" placeholder="Extension name or Marketplace URL" />
+              <p className={styles.trialHint}>Public reports and five Deep Scans every 30 days without an account.</p>
+              <div className={styles.searchExamples} aria-label="Example extension searches">
+                <span>Try</span>
+                {["GitHub Copilot", "Cline", "ESLint"].map((name) => (
+                  <Link key={name} href={`/registry?q=${encodeURIComponent(name)}`}>{name}</Link>
+                ))}
+              </div>
+            </div>
+            <div className={styles.heroLinks}>
+              <Link className={styles.heroTextLink} href="/compare">Compare releases</Link>
+              <Link className={styles.heroTextLink} href="#how">See the team review workflow</Link>
             </div>
           </div>
-          <div className={styles.actions}><Link className={styles.heroTextLink} href="#how">See how it works <ArrowUpRight /></Link></div>
+          <aside className={styles.reportExample} aria-label="Public extension report">
+            <div className={styles.reportTop}>
+              <FileSearch size={17} aria-hidden="true" />
+              Public scan evidence
+            </div>
+            {review ? <>
+              <div className={styles.reportIdentity}>
+                <ExtensionIcon iconUrl={review.icon_url} publisher={review.publisher} name={review.display_name} />
+                <div>
+                  <h2>{review.display_name}</h2>
+                  <code>{review.extension_id}@{review.version}</code>
+                </div>
+              </div>
+              <div className={styles.reportFinding}>
+                <strong className={styles.outcome} data-decision={review.decision}>
+                  {review.decision === "review" ? "Needs review" : decisionLabel(review.decision)}
+                </strong>
+                <p>{review.decision_reason?.trim() || "Open this release’s report to see the evidence behind the result."}</p>
+              </div>
+              <div className={styles.reportMeta}>
+                <span>Analysis coverage <strong>{review.coverage_percent}%</strong></span>
+                <details>
+                  <summary>Artifact details</summary>
+                  <p>Package SHA-256</p>
+                  <code>{review.artifact_sha256}</code>
+                </details>
+              </div>
+              <div className={styles.reportAction}>
+                <Link href={reviewHref}>Read the release report</Link>
+                <span>Scan result for this package version</span>
+              </div>
+            </> : <>
+              <div className={styles.reportFinding}>
+                <h2>Check the version you’re installing.</h2>
+                <p>Search the registry to find available reports and scan status for a specific release.</p>
+              </div>
+              <div className={styles.reportAction}><Link href="/registry">Browse the registry</Link></div>
+            </>}
+          </aside>
         </div>
-        <aside className={styles.reportExample} aria-label="Illustrative extension report">
-          <span className={styles.sectionKicker}>Illustrative report · fictional extension</span>
-          <h2>Workspace Assistant</h2>
-          <p>Example release <code>2.9.0</code></p>
-          <strong className={styles.exampleOutcome}>Needs review</strong>
-          <dl>
-            <div><dt>Finding</dt><dd>This update adds terminal execution.</dd></div>
-            <div><dt>Access</dt><dd>Workspace files, terminal, outbound network.</dd></div>
-            <div><dt>Coverage</dt><dd>Static package analysis shown. Runtime behavior unverified.</dd></div>
-          </dl>
-          <p>This demonstrates the report layout. It is not a real scan or security decision.</p>
-          <Link href="#how">Explore the review example <ArrowRight /></Link>
-        </aside>
-      </div>
-      <nav className="productPath" aria-label="GuardRails review path">
-        <span className="productPathLabel">A review, not a tour</span>
-        <ol>
-          <li className="isCurrent"><b>01</b><strong>Discover</strong><small>Find the package you are considering.</small></li>
-          <li><b>02</b><strong>Inspect</strong><small>See the exact release and observed access.</small></li>
-          <li><b>03</b><strong>Compare</strong><small>Measure what changed from the baseline.</small></li>
-          <li><b>04</b><strong>Decide</strong><small>Keep the evidence with the decision.</small></li>
-        </ol>
-      </nav>
-      <div className={`${styles.heroMovie} productLandingProof`}>
-        <div className={styles.heroMovieMeta}><span>Product film / release review</span><span>GuardRails · 00:48</span></div>
-        <div className={styles.heroMovieFrame}>
-          <video autoPlay controls muted loop playsInline preload="metadata" poster="/demos/guardrails-product-overview-poster.jpg" aria-label="GuardRails product demo">
-            <source src="/demos/guardrails-product-overview.mp4" type="video/mp4" />
-            Your browser does not support video playback.
-          </video>
-          <div className={styles.heroMovieCaption}><span>From a new capability to a saved decision.</span><Link href="/demos">Open the full demo <ArrowUpRight /></Link></div>
-        </div>
-      </div>
-    </section>
+      </section>
 
-    <section className={styles.liveEvidence} aria-labelledby="live-evidence-heading">
-      <div className={styles.liveHeader}>
+      <section className={styles.demoSection} id="how" aria-labelledby="demo-heading">
+        <div className={styles.demoIntro}>
+          <span className={styles.sectionKicker}>Team workspace</span>
+          <h2 id="demo-heading">An approved extension has a new release.</h2>
+          <p>Compare the new release with the version you approved. Assign a reviewer and keep the decision next to the evidence.</p>
+          <div className={styles.links}>
+            <Link href="/workspace">Open the team workspace</Link>
+            <Link href="/demos">Watch the product demo</Link>
+          </div>
+        </div>
+        <ReleaseReviewFilm />
+      </section>
+
+      <section className={styles.liveEvidence} aria-labelledby="live-evidence-heading">
+        <header className={styles.sectionHeader}>
+          <div>
+            <span className={styles.sectionKicker}>Public registry</span>
+            <h2 id="live-evidence-heading">Start with a real release.</h2>
+          </div>
+          <div>
+            <p>Check what a release can access, which checks ran, and where the evidence is incomplete.</p>
+            <div className={styles.links}>
+              <Link href="/registry">Browse the extension registry</Link>
+              <Link href="/vscode-extension-security">How the extension scanner works</Link>
+            </div>
+          </div>
+        </header>
+        <div className={styles.liveBoard}>
+          <ExtensionSignalBoard items={inventory.items} total={inventory.totals.releases} />
+        </div>
+      </section>
+
+      <section className={styles.positioning} aria-labelledby="positioning-heading">
+        <header className={styles.sectionHeader}>
+          <div><h2 id="positioning-heading">From a report to a team decision.</h2></div>
+          <p>Keep the version, reviewer, and reason for approval together so the next update has a baseline.</p>
+        </header>
+        <div className={styles.positioningGrid}>
+          <article>
+            <FileSearch aria-hidden="true" />
+            <h3>Check what it can access</h3>
+            <p>Review file access, commands, and network activity for the version you plan to use.</p>
+            <Link href={reviewHref}>{review ? "Open a public report" : "Find a public report"}</Link>
+          </article>
+          <article>
+            <ShieldCheck aria-hidden="true" />
+            <h3>Save the team’s decision</h3>
+            <p>Record an approval, block, or exception with the reviewer and their reason.</p>
+            <Link href="/workspace">Open the team workspace</Link>
+          </article>
+          <article>
+            <GitCompareArrows aria-hidden="true" />
+            <h3>Review the next update</h3>
+            <p>Track new versions and compare their evidence with the one your team reviewed.</p>
+            <Link href="/monitor">Explore release monitoring</Link>
+          </article>
+        </div>
+        <div className={styles.positioningRead}>
+          <strong>What the scan covers</strong>
+          <p>Each report records the checks performed on that package and shows any gaps in coverage.</p>
+          <Link href="/research">Inspect the methodology</Link>
+        </div>
+        <nav className={styles.integrationLinks} aria-label="Connect extension reports to your tools">
+          <Link href="/cli">GuardRails CLI</Link>
+          <Link href="/badge">Reports, exports, and badges</Link>
+          <Link href="/docs/mcp">MCP and API access</Link>
+        </nav>
+      </section>
+
+      <section className={styles.researchLink} aria-labelledby="research-heading">
         <div>
-          <span className={styles.sectionKicker}>02 / The public view</span>
-          <h2 id="live-evidence-heading">The useful answer is<br /><em>what changed.</em></h2>
+          <span className={styles.sectionKicker}>Case study</span>
+          <h2 id="research-heading">How GuardRails investigated Solidity Pro.</h2>
         </div>
-        <div className={styles.liveHeaderAside}><p>See a release the way a reviewer sees it: exact version, observed surfaces, evidence coverage, and the decision that follows.</p><Link href="/registry">Browse the release index <ArrowRight /></Link></div>
-      </div>
-      <div className={styles.liveBoard}>
-        <div className={styles.liveBoardLabel}><span>Live release index</span><span>{inventory.totals.releases.toLocaleString()} releases</span></div>
-        <ExtensionSignalBoard items={inventory.items} total={inventory.totals.releases} />
-      </div>
-    </section>
+        <Link href="/research/solidity-pro">Read the investigation</Link>
+      </section>
 
-    <section className={styles.trialCallout} aria-labelledby="trial-heading">
-      <div className={styles.trialLead}>
-        <span className={styles.sectionKicker}>03 / Start here</span>
-        <h2 id="trial-heading">Five scans.<br /><em>No account required.</em></h2>
-        <p>Inspect the package, capabilities, and evidence before you decide whether GuardRails belongs in your workflow.</p>
-      </div>
-      <div className={styles.trialSteps} aria-label="Free scan details">
-        <span><strong>01</strong><b>No card</b><small>Start from a public extension.</small></span>
-        <span><strong>05</strong><b>Scans / 30 days</b><small>Start with any public extension.</small></span>
-        <Link href="/registry">Start a free scan <ArrowRight /></Link>
-      </div>
-    </section>
+      <TrustProof />
+      <IdeCompatibility />
 
-    <section className={styles.demoSection} id="how" aria-labelledby="demo-heading">
-      <div className={styles.demoIntro}>
-        <span className={styles.sectionKicker}>04 / The review surface</span>
-        <h2 id="demo-heading">A release arrives.<br /><em>The decision stays.</em></h2>
-        <p>Compare the new capability against the approved baseline, inspect the evidence, and save the context for the next release.</p>
-        <Link href="/workspace">Build a review workflow <ArrowUpRight /></Link>
-      </div>
-      <div className={styles.demoFilm}><ReleaseReviewFilm /></div>
-    </section>
-
-    <section className={styles.positioning} aria-labelledby="positioning-heading">
-      <header className={styles.positioningHeader}>
-        <div><span className={styles.sectionKicker}>The complete GuardRails product</span><h2 id="positioning-heading">One evidence system for <em>every extension decision.</em></h2></div>
-        <p>GuardRails connects the public registry, Deep Scans, local inspection, monitoring, team review, portable evidence, and automation around the same exact-release record.</p>
-      </header>
-      <div className={styles.positioningGrid}>
-        <article><span>01 / Public intelligence</span><h3>Registry and Deep Scans</h3><p>Inspect published packages, exact versions, observed capabilities, coverage, and the evidence behind a release before installation.</p><Link href="/registry">Browse the registry <ArrowUpRight /></Link></article>
-        <article><span>02 / Local inspection</span><h3>GuardRails CLI</h3><p>Inspect extensions already installed on a machine and keep portable report bundles under your own control.</p><Link href="/cli">Explore local inspection <ArrowUpRight /></Link></article>
-        <article><span>03 / Change awareness</span><h3>Release monitoring</h3><p>Watch the extensions your team depends on and return meaningful access or behavior changes to review.</p><Link href="/monitor">See release monitoring <ArrowUpRight /></Link></article>
-        <article><span>04 / Shared decisions</span><h3>Team workspace</h3><p>Assign reviews, preserve the rationale, and keep the approved baseline visible when the next version arrives.</p><Link href="/workspace">Open the workspace <ArrowUpRight /></Link></article>
-        <article><span>05 / Verifiable records</span><h3>Reports, exports, and badges</h3><p>Share exact-release evidence in reports, audit exports, public inventory, and version-pinned trust badges.</p><Link href="/badge">Build a trust badge <ArrowUpRight /></Link></article>
-        <article><span>06 / Assisted research</span><h3>AI and API access</h3><p>Connect an MCP-compatible assistant or a pipeline to check evidence and alternatives before a software recommendation is made.</p><Link href="/docs/mcp">Connect an assistant <ArrowUpRight /></Link></article>
-      </div>
-      <div className={styles.positioningRead}><strong>Product boundary</strong><p>Every capability reads from the same evidence model. GuardRails is not a safety guarantee; it makes the artifact, coverage, findings, and decision history visible enough to act on.</p><Link href="/about">Read how GuardRails works <ArrowRight /></Link></div>
-    </section>
-
-    <section className={styles.researchLink}><p>Research note</p><div><h2>What an extension can reach is a supply-chain question.</h2><Link href="/research/solidity-pro">Read the Solidity Pro case study <ArrowUpRight /></Link></div></section>
-
-    <section className={styles.teamSection} aria-labelledby="team-heading">
-      <div className={styles.teamIntro}>
-        <span className={styles.sectionKicker}>05 / For teams</span>
-        <h2 id="team-heading">Turn one good review into a system.</h2>
-        <p>Give reviewers one place to triage changes, carry decisions forward, and publish the evidence developers need before they install.</p>
-        <Link href="/workspace">Open the team workspace <ArrowRight /></Link>
-      </div>
-      <div className={styles.teamGrid}>
-        <article><span>01</span><h3>Review inbox</h3><p>Route new releases to the people who can decide.</p></article>
-        <article><span>02</span><h3>Decision memory</h3><p>Keep the reason and baseline with each version.</p></article>
-        <article><span>03</span><h3>Release monitoring</h3><p>Know when a watched extension changes its access surface.</p></article>
-        <article><span>04</span><h3>Trust badges</h3><p>Share a current, verifiable result with your developers.</p></article>
-      </div>
-    </section>
-
-    <IdeCompatibility />
-    <TrustProof />
-    <section className={styles.close}><span className={styles.sectionKicker}>The next install is a decision</span><h2>Inspect one extension.<br /><em>Keep the evidence.</em></h2><Link href="/registry">Check an extension <ArrowRight /></Link></section>
-  </main>;
+      <section className={styles.close} aria-labelledby="close-heading">
+        <h2 id="close-heading">Start with an extension your team uses.</h2>
+        <Link href="/registry">Check an extension</Link>
+      </section>
+    </main>
+  );
 }

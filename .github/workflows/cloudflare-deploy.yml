@@ -17,15 +17,20 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Require Cloudflare credentials
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          LAUNCH_HEALTH_SECRET: ${{ secrets.LAUNCH_HEALTH_SECRET }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "CLOUDFLARE_API_TOKEN is required for a production deployment."
+            exit 1
+          fi
+          if [ -z "$LAUNCH_HEALTH_SECRET" ]; then
+            echo "LAUNCH_HEALTH_SECRET is required before a production deployment."
             exit 1
           fi
       - uses: actions/checkout@v5
@@ -36,6 +41,15 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - name: Run production quality gates before deployment side effects
+        run: |
+          npm run lint
+          npx tsc --noEmit
+          npm test
+      - name: Install Chromium for deployment browser checks
+        run: npx playwright install --with-deps chromium
+      - name: Verify user journeys and accessibility
+        run: npm run test:e2e
       - name: Sync optional transactional email provider
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -69,6 +83,30 @@ jobs:
           else
             echo "::warning::OAUTH_GITHUB_CLIENT_SECRET is not configured; GitHub sign-in will remain unavailable after authorization."
           fi
+      - name: Configure first-party analytics hashing
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 26e873c5d55e5e386df482c9dbe8bcd7
+          ANALYTICS_HASH_SECRET: ${{ secrets.ANALYTICS_HASH_SECRET }}
+        run: |
+          # Never print the value. Without a supplied stable secret, rotate
+          # pseudonyms on deployment rather than collecting with a public salt.
+          node -e 'const value = process.env.ANALYTICS_HASH_SECRET || require("node:crypto").randomBytes(32).toString("hex"); if (value.length < 32) throw new Error("ANALYTICS_HASH_SECRET must contain at least 32 characters"); process.stdout.write(value)' | npx wrangler secret put ANALYTICS_HASH_SECRET --config wrangler.jsonc
+      - name: Sync optional administration integrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 26e873c5d55e5e386df482c9dbe8bcd7
+          LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
+          LINKEDIN_ORGANIZATION_URN: ${{ secrets.LINKEDIN_ORGANIZATION_URN }}
+          LINKEDIN_API_VERSION: ${{ secrets.LINKEDIN_API_VERSION }}
+          LINKEDIN_TOKEN_EXPIRES_AT: ${{ secrets.LINKEDIN_TOKEN_EXPIRES_AT }}
+          ADMIN_ALERT_WEBHOOK_URL: ${{ secrets.ADMIN_ALERT_WEBHOOK_URL }}
+        run: |
+          for setting in LINKEDIN_ACCESS_TOKEN LINKEDIN_ORGANIZATION_URN LINKEDIN_API_VERSION LINKEDIN_TOKEN_EXPIRES_AT ADMIN_ALERT_WEBHOOK_URL; do
+            if [ -n "${!setting}" ]; then
+              printf '%s' "${!setting}" | npx wrangler secret put "$setting" --config wrangler.jsonc
+            fi
+          done
       - name: Detect D1 migration changes
         id: schema_changes
         run: |
@@ -115,4 +153,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 26e873c5d55e5e386df482c9dbe8bcd7
       - name: Verify production routes
-        run: node scripts/verify-production-deployment.mjs
+        env:
+          LAUNCH_HEALTH_SECRET: ${{ secrets.LAUNCH_HEALTH_SECRET }}
+        run: |
+          if ! node scripts/verify-production-deployment.mjs; then
+            echo "::error::Deployment completed but production verification failed. Check the live service before retrying."
+            exit 1
+          fi

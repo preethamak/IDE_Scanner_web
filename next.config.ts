@@ -14,11 +14,11 @@ export function getSecurityHeaders(nodeEnv = process.env.NODE_ENV) {
       key: "Content-Security-Policy",
       value: [
         "default-src 'self'",
-        `script-src 'self' 'unsafe-inline'${developmentScriptSupport}${developmentAnalyticsSupport}`,
+        `script-src 'self' 'unsafe-inline' https://www.googletagmanager.com${developmentScriptSupport}${developmentAnalyticsSupport}`,
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob: https:",
         "font-src 'self'",
-        "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.vercel-insights.com",
+        "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.vercel-insights.com https://www.google-analytics.com https://region1.google-analytics.com",
         "worker-src 'self' blob:",
         "frame-ancestors 'none'",
         "base-uri 'self'",
@@ -30,6 +30,9 @@ export function getSecurityHeaders(nodeEnv = process.env.NODE_ENV) {
 }
 
 const nextConfig: NextConfig = {
+  // The local preview is opened through loopback by the shared browser. Allow
+  // both common loopback hostnames so Next's dev chunks can hydrate the UI.
+  allowedDevOrigins: ["127.0.0.1", "localhost"],
   // Standalone output is for the Docker image; Vercel does its own output tracing
   // and Next 16.3 standalone builds break Vercel's onBuildComplete nft step.
   output: process.env.VERCEL ? undefined : "standalone",
@@ -49,6 +52,8 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
+      { source: "/admin/:path*", headers: [{ key: "Cache-Control", value: "private, no-store" }, { key: "X-Robots-Tag", value: "noindex, nofollow" }] },
+      { source: "/api/admin/:path*", headers: [{ key: "Cache-Control", value: "private, no-store" }, { key: "X-Robots-Tag", value: "noindex, nofollow" }] },
       {
         source: "/:path*",
         headers: getSecurityHeaders(),

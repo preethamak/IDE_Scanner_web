@@ -4,7 +4,8 @@ import {
   BookOpen,
   Bot,
   Boxes,
-  FileCheck2,
+  FileSearch,
+  FileJson,
   Layers,
   ShieldCheck,
 } from "lucide-react";
@@ -40,10 +41,12 @@ export default function DocsPage() {
           </p>
           <nav className={styles.toc} aria-label="Sections">
             <a href="#gate">CI release gate</a>
+            <a href="#release-evidence">Release evidence</a>
             <a href="#bulk">Bulk gate</a>
             <a href="#badges">Badges</a>
             <a href="#inventory">Public inventory</a>
             <a href="#exports">Evidence exports</a>
+            <a href="#sbom">CycloneDX SBOM</a>
             <a href="#mcp">MCP server</a>
           </nav>
         </section>
@@ -106,7 +109,10 @@ export default function DocsPage() {
             The response verdict is <code>pass</code>, <code>fail</code>, or{" "}
             <code>unreviewed</code>, alongside the underlying decision,
             severity, public outcome, coverage percentage, a reason, and a
-            report path for the exact scan. Missing or malformed parameters
+            report path for the exact scan. It also returns relationship-review
+            counts; an allowed parent still fails when a declared extension
+            pack or dependency lacks its own completed exact-release evidence.
+            Missing or malformed parameters
             return HTTP 400; backend outages return 502 or 503 rather than a
             verdict.
           </p>
@@ -134,8 +140,73 @@ export default function DocsPage() {
           <p className={styles.note}>
             Responses are cacheable for up to five minutes. Pin the exact
             version your workspace installs; the gate never substitutes a
-            different release.
+            different release or treats a parent approval as approval of its
+            related extensions.
           </p>
+        </section>
+
+        <section className={styles.section} id="release-evidence">
+          <h2>
+            <FileSearch /> Review the release, not the reputation
+          </h2>
+          <p>
+            A marketplace listing, source repository, and dependency audit can
+            each be useful, but none identifies the package that a developer is
+            about to install. GuardRails keeps the review anchored to one
+            published extension release and records what the analysis actually
+            covered.
+          </p>
+          <div className={styles.paramTable}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Review step</th>
+                  <th>Evidence to keep</th>
+                  <th>Decision boundary</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Pin the candidate</td>
+                  <td>Publisher, extension name, version, and artifact hash.</td>
+                  <td>Do not substitute a newer release or a repository commit.</td>
+                </tr>
+                <tr>
+                  <td>Inspect install surface</td>
+                  <td>Declared extension packs and extension dependencies, plus bundled runtime dependencies.</td>
+                  <td>Related extensions are separate packages; a clean parent report is not a scan of every related package.</td>
+                </tr>
+                <tr>
+                  <td>Read coverage and findings</td>
+                  <td>Completed providers, skipped or unreadable files, and the evidence tied to each finding.</td>
+                  <td>Incomplete coverage is a disclosed limitation, never a hidden pass.</td>
+                </tr>
+                <tr>
+                  <td>Record the decision</td>
+                  <td>Approver, rationale, policy version, and any exception expiry.</td>
+                  <td>A scanner result informs the decision; it does not silently approve software for a team.</td>
+                </tr>
+                <tr>
+                  <td>Monitor the baseline</td>
+                  <td>The exact approved version or hash and subsequent release-change events.</td>
+                  <td>Every new published version needs its own evidence before it inherits trust.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className={styles.note}>
+            Use a local package scanner such as <code>vsix-audit</code> when a
+            developer needs an independent, hands-on scan of a downloaded
+            <code>.vsix</code>. Use GuardRails for durable release evidence,
+            team decisions, monitoring, and the public report that an AI or
+            reviewer can cite. These are complementary controls, not competing
+            safety claims.
+          </p>
+          <Code label="A release review request">{`1. Download or identify publisher.extension@version.
+2. Check the exact release in GuardRails and open its report.
+3. Review artifact identity, install surface, coverage, and findings.
+4. Scan related extensions separately when they are part of the intended install.
+5. Record the team decision and monitor the approved baseline.`}</Code>
         </section>
 
         <section className={styles.section} id="bulk">
@@ -226,9 +297,7 @@ export default function DocsPage() {
         </section>
 
         <section className={styles.section} id="exports">
-          <h2>
-            <FileCheck2 /> Portable evidence exports
-          </h2>
+          <h2><FileSearch /> Portable evidence exports</h2>
           <span className={styles.endpoint}>
             <span className={styles.method}>GET</span>
             {"/api/extensions/{publisher.name}/versions/{version}/export"}
@@ -238,25 +307,36 @@ export default function DocsPage() {
             {"/api/extensions/{publisher.name}/versions/{version}/scans/{scan_id}/export"}
           </span>
           <p>
-            Download a machine-readable evidence record for an exact published
-            release. The release export returns the current completed public
-            report for that version. The immutable scan export pins the
-            specific scan ID and remains cacheable forever, including when a
-            later scan supersedes it.
+            The version export uses the evidence available to your session.
+            Pass <code>?scanId=</code> to select a specific authorized scan. The
+            public immutable export identifies the exact published scan in the path.
           </p>
           <p>
-            Both exports include artifact SHA-256, scanner and ruleset identity,
-            outcome, findings, declared capabilities, dependencies, and
-            relationship evidence. <code>relationship_evidence</code> lists
-            declared extension packs or dependencies, their observed child
-            release identity when available, and <code>requires_separate_review</code>.
-            A parent&apos;s approval never approves a related extension by itself.
+            The <code>relationship_evidence</code> field lists declared child
+            extensions and their resolved versions and hashes when available.
+            <code>requires_separate_review</code> flags children with incomplete
+            separate scan evidence. Each installation still needs its own decision.
           </p>
-          <Code label="curl">{`curl -fsS -OJ "${HOST}/api/extensions/publisher.name/versions/1.2.3/export"\ncurl -fsS -OJ "${HOST}/api/extensions/publisher.name/versions/1.2.3/scans/<scan_id>/export"`}</Code>
+        </section>
+
+        <section className={styles.section} id="sbom">
+          <h2>
+            <FileJson /> Export an exact-artifact SBOM
+          </h2>
+          <p>
+            The GuardRails CLI can emit a CycloneDX 1.5 SBOM from the resolved
+            scan result. It binds dependency components to the extension
+            release and artifact identity the scanner actually inspected; it
+            does not treat a repository manifest as proof of a published
+            marketplace package.
+          </p>
+          <Code label="GuardRails CLI">{`guardrails scan --file extension.vsix \\
+  --format cyclonedx.json \\
+  --output extension.cdx.json`}</Code>
           <p className={styles.note}>
-            Exports intentionally omit raw source previews, private notes,
-            unredacted manifest content, and internal acquisition errors.
-            They are evidence records, not an executable installation plan.
+            Keep the SBOM beside its GuardRails report when passing it to a
+            vulnerability platform or compliance record. A valid SBOM records
+            components and identity; it is not an approval of the extension.
           </p>
         </section>
 
@@ -274,7 +354,9 @@ export default function DocsPage() {
             server-side write operations) so coding agents can consult the
             public analysis corpus before suggesting an extension. It speaks
             MCP protocol version 2025-06-18; each request is a self-contained
-            JSON-RPC 2.0 message. The early-access endpoint is anonymous until
+            JSON-RPC 2.0 message. Malformed protocol envelopes are rejected
+            with a standard JSON-RPC invalid-request error before any tool
+            dispatch. The early-access endpoint is anonymous until
             an operator configures an access token, then every request requires
             a bearer token.
           </p>

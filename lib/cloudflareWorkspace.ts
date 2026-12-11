@@ -1,8 +1,9 @@
 import "server-only";
 
-import { privateDb, jsonValue, newId, nowIso, saveWorkspaceState, workspaceState, type AppAuthUser } from "@/lib/cloudflarePrivate";
+import { privateDb, jsonValue, newId, nowIso, saveWorkspaceState, workspaceStateWithSnapshot, type AppAuthUser } from "@/lib/cloudflarePrivate";
 import { getCloudflareRegistryProduct } from "@/lib/cloudflareRegistry";
 import type { CapabilityGraph } from "@/lib/capabilityGraph";
+import type { StoredCapabilityPolicy } from "@/lib/capabilityPolicyBundle";
 
 export type CloudflareWorkspaceState = {
   watchlist: Array<Record<string, unknown>>;
@@ -26,24 +27,34 @@ export type CloudflareWorkspaceState = {
     last_import_at: string | null;
   };
   capability_graph?: CapabilityGraph | null;
+  capability_policy?: StoredCapabilityPolicy | null;
+  capability_policy_history?: StoredCapabilityPolicy[];
 };
 
 export const defaultWorkspaceState: CloudflareWorkspaceState = {
   watchlist: [], alerts: [], decisions: [], members: [], channels: [], deliveries: [], digest_deliveries: [], policies: [], release_events: [], trust_records: [], recall_events: [], audit: [], invitations: [], monitoring: { status: "unknown", last_checked_at: null, next_check_at: null, cadence_hours: 6, error: "Monitoring has not completed its first scheduled check." }, inventory: { devices: [], installations: [], last_import_at: null },
   preferences: { release_alerts: true, scan_alerts: true, decision_alerts: true, high_evidence_alerts: true, provenance_alerts: true, coverage_alerts: true, due_alerts: true, weekly_digest: false, digest_weekday: 1, digest_hour_utc: 9 },
   capability_graph: null,
+  capability_policy: null,
+  capability_policy_history: [],
 };
 
+const workspaceSnapshots = new WeakMap<CloudflareWorkspaceState, string | null>();
+
 export async function getWorkspaceState(teamId: string): Promise<CloudflareWorkspaceState> {
-  const raw = await workspaceState(teamId);
-  return {
+  const { state: raw, snapshot } = await workspaceStateWithSnapshot(teamId);
+  const state: CloudflareWorkspaceState = {
     ...defaultWorkspaceState,
     ...raw,
-    watchlist: array(raw.watchlist), alerts: array(raw.alerts), decisions: array(raw.decisions), members: array(raw.members), channels: array(raw.channels), deliveries: array(raw.deliveries), digest_deliveries: array(raw.digest_deliveries), policies: array(raw.policies), release_events: array(raw.release_events), trust_records: array(raw.trust_records), recall_events: array(raw.recall_events), audit: array(raw.audit), invitations: array(raw.invitations), monitoring: jsonValue(raw.monitoring), inventory: inventory(raw.inventory), preferences: { ...defaultWorkspaceState.preferences, ...jsonValue(raw.preferences) },
+    watchlist: array(raw.watchlist), alerts: array(raw.alerts), decisions: array(raw.decisions), members: array(raw.members), channels: array(raw.channels), deliveries: array(raw.deliveries), digest_deliveries: array(raw.digest_deliveries), policies: array(raw.policies), release_events: array(raw.release_events), trust_records: array(raw.trust_records), recall_events: array(raw.recall_events), audit: array(raw.audit), invitations: array(raw.invitations), monitoring: jsonValue(raw.monitoring), inventory: inventory(raw.inventory), preferences: { ...defaultWorkspaceState.preferences, ...jsonValue(raw.preferences) }, capability_policy_history: Array.isArray(raw.capability_policy_history) ? raw.capability_policy_history.filter((item): item is StoredCapabilityPolicy => Boolean(item && typeof item === "object")) : [],
   };
+  workspaceSnapshots.set(state, snapshot);
+  return state;
 }
 export async function saveState(teamId: string, state: CloudflareWorkspaceState): Promise<void> {
-  await saveWorkspaceState(teamId, state as unknown as Record<string, unknown>);
+  if (!workspaceSnapshots.has(state)) throw new Error("Read the workspace before saving its state.");
+  const snapshot = await saveWorkspaceState(teamId, state as unknown as Record<string, unknown>, workspaceSnapshots.get(state)!);
+  workspaceSnapshots.set(state, snapshot);
 }
 
 export async function ensureOwnerMember(teamId: string, user: AppAuthUser, state: CloudflareWorkspaceState): Promise<CloudflareWorkspaceState> {

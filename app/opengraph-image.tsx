@@ -2,15 +2,15 @@ import { ImageResponse } from "next/og";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export const alt = "GuardRails - Check IDE extensions before you install them";
+export const alt = "GuardRails by Abscissa — VS Code extension security";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
 // Brand palette: cool ink, blue signal, pale blue accent.
-const INK = "#182433";
-const MUTED = "#5b6878";
-const SIGNAL = "#2f7f76";
-const ACCENT = "#e1f3ef";
+const INK = "#142c3d";
+const MUTED = "#465d6c";
+const SIGNAL = "#26699e";
+const ACCENT = "#e4f1fb";
 
 export default async function Image() {
   const logo = await readFile(join(process.cwd(), "public/logo-transparent.png"));
@@ -51,7 +51,7 @@ export default async function Image() {
                 marginLeft: 20,
               }}
             >
-              GuardRails
+              GuardRails by Abscissa
             </div>
           </div>
           <div style={{ display: "flex", fontSize: 28, color: MUTED }}>
@@ -69,7 +69,7 @@ export default async function Image() {
               letterSpacing: -1.5,
             }}
           >
-            Know what an extension does
+            Review VS Code extensions
           </div>
           <div
             style={{
@@ -81,7 +81,7 @@ export default async function Image() {
               color: SIGNAL,
             }}
           >
-            before you install it.
+            before they run.
           </div>
           <div
             style={{
@@ -91,7 +91,7 @@ export default async function Image() {
               marginTop: 26,
             }}
           >
-            Every update re-checked before it reaches your editor.
+            Inspect exact releases. Compare changes. Record team decisions.
           </div>
         </div>
 
@@ -119,7 +119,7 @@ export default async function Image() {
                 color: "#ffffff",
               }}
             >
-              Scan an extension now
+              VS Code extension security
             </div>
             <div
               style={{

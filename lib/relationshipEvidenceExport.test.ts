@@ -21,3 +21,15 @@ describe("relationship evidence export", () => {
     expect(exportRelationshipEvidence({ extension_relationship_inventory: { entries: [{ extension_id: "partner.child", relationship: "extension_pack" }], resolution: [] } }).requires_separate_review).toBe(true);
   });
 });
+
+it("does not clear review for a mismatched child or export unknown status text", () => {
+  const result = exportRelationshipEvidence({
+    extension_relationship_inventory: {
+      entries: [{ extension_id: "partner.child", relationship: "extensionPack" }],
+      resolution: [{ extension_id: "partner.child", relationship: "extension_pack", status: "internal error detail", resolved_extension_id: "partner.other", resolved_version: "1.2.3", resolved_artifact_sha256: "a".repeat(64) }],
+    },
+  });
+  expect(result.declared).toEqual([{ extension_id: "partner.child", relationship: "extension_pack" }]);
+  expect(result.resolution[0].status).toBe("not_scanned");
+  expect(result.requires_separate_review).toBe(true);
+});
