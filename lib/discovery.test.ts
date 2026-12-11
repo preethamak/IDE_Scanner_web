@@ -23,6 +23,12 @@ describe("discovery normalization and ranking", () => {
     expect(result.exact_match?.extension_id).toBe("vyperguard.vyper-guard");
     expect(result.exact_match?.match_reason).toBe("exact_name");
   });
+
+  it("matches compacted names when the user omits display-name spacing", () => {
+    const result = buildDiscoveryResponse("VyperGuard", [guard]);
+    expect(result.exact_match?.extension_id).toBe("vyperguard.vyper-guard");
+    expect(result.exact_match?.match_reason).toBe("exact_name");
+  });
   it("keeps related options visible for a broad publisher search", () => {
     const result = buildDiscoveryResponse("GitHub", [github]);
     expect(result.exact_match).toBeNull();
@@ -42,3 +48,4 @@ describe("discovery normalization and ranking", () => {
     expect(result.results).toHaveLength(0);
   });
 });
+

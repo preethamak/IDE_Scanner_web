@@ -16,7 +16,7 @@ export function buildDiscoveryResponse(query: string, items: MarketplaceSearchRe
     const identity = item.extension_id.toLocaleLowerCase();
     const name = item.display_name.toLocaleLowerCase();
     const publisher = `${item.publisher} ${item.publisher_display_name}`.toLocaleLowerCase();
-    const exact = normalized ? identity === normalized.toLocaleLowerCase() : name === needle;
+    const exact = normalized ? identity === normalized.toLocaleLowerCase() : compactSearchText(name) === compactSearchText(needle);
     const fields = `${name} ${identity} ${publisher} ${item.short_description.toLocaleLowerCase()}`;
     const matching = !exact && terms.length > 0 && terms.every((term) => fields.includes(term));
     const matchReason = exact ? (normalized ? "exact_identity" : "exact_name") : matching ? "matching" : "related";
@@ -50,6 +50,10 @@ export function buildDiscoveryResponse(query: string, items: MarketplaceSearchRe
   return { query: clean, normalized_query: normalized, exact_match, matching_extensions, related_extensions, matching_publishers: [...publishers.values()], results: visibleItems, source };
 }
 
+function compactSearchText(value: string): string {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
 function discoveryTerms(query: string): string[] {
   return query.split(/[^\p{L}\p{N}]+/u).filter((term) => term.length > 1 && !GENERIC_QUERY_TERMS.has(term));
 }
@@ -61,3 +65,4 @@ function hasRelevantTerm(item: MarketplaceSearchResult, terms: string[]): boolea
     ? terms.some((term) => fields.includes(term))
     : terms.every((term) => fields.includes(term));
 }
+
