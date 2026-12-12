@@ -197,11 +197,26 @@ export async function listMarketplaceVersions(extensionId: string, registry?: Ma
   const versions = uniqueVersions.map((item, index) => ({ extension_id: normalized, version: String(item.version), registry: "vs-marketplace" as const, published_at: String(item.lastUpdated || ""), download_url: `https://marketplace.visualstudio.com/_apis/public/gallery/publishers/${encodeURIComponent(publisher)}/vsextensions/${encodeURIComponent(name)}/${encodeURIComponent(String(item.version))}/vspackage`, is_latest: index === 0, scan_state: "not_scanned" as const }));
   if (versions.length || registry === "vs-marketplace") return versions;
 
-  const openvsx = await registryFetch(`https://open-vsx.org/api/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}`, { cache: "no-store" }).then(async (response) => response.ok ? response.json() as Promise<OpenVsxExtension & { allVersions?: Record<string, string> }> : null).catch(() => null);
-  if (!openvsx) return [];
-  const all = Object.keys(openvsx.allVersions || {}).filter(isConcreteVersion);
-  const versionValues = [...new Set([openvsx.version || "", ...all].filter(isConcreteVersion))];
-  return versionValues.map((version) => ({ extension_id: normalized, version, registry: "openvsx" as const, published_at: version === openvsx.version ? String(openvsx.timestamp || "") : "", download_url: version === openvsx.version ? String(openvsx.files?.download || "") : `https://open-vsx.org/api/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}/${encodeURIComponent(version)}/file/${encodeURIComponent(publisher)}.${encodeURIComponent(name)}-${encodeURIComponent(version)}.vsix`, is_latest: version === openvsx.version, scan_state: "not_scanned" as const }));
+  return (await openVsxProfile(normalized).catch(() => null))?.versions || [];
+}
+
+export async function openVsxProfile(id: string, timeoutMs = REGISTRY_TIMEOUT_MS) {
+  const extensionId = normalizeMarketplaceId(id);
+  const raw = await fetchOpenVsxMetadata(extensionId, undefined, timeoutMs);
+  const extension = raw && normalizeOpenVsx(raw);
+  if (!extension || extension.extension_id.toLowerCase() !== extensionId.toLowerCase()) return null;
+  const all = Object.keys(raw?.allVersions || {}).filter(isConcreteVersion);
+  const versionValues = [...new Set([extension.version, ...all].filter(isConcreteVersion))];
+  const versions = versionValues.map((version) => ({
+    extension_id: extension.extension_id,
+    version,
+    registry: "openvsx" as const,
+    published_at: version === extension.version ? extension.last_updated : "",
+    download_url: version === extension.version ? extension.download_url || "" : "",
+    is_latest: version === extension.version,
+    scan_state: "not_scanned" as const,
+  }));
+  return { extension, versions };
 }
 
 export function marketplaceVsixUrl(item: MarketplaceSearchResult): string {
@@ -303,7 +318,7 @@ function normalizeExtension(raw: GalleryExtension): MarketplaceSearchResult | nu
   };
 }
 
-type OpenVsxExtension = { name?: string; namespace?: string; version?: string; displayName?: string; description?: string; verified?: boolean; downloadCount?: number; averageRating?: number; reviewCount?: number; timestamp?: string; files?: { download?: string; icon?: string; readme?: string } };
+type OpenVsxExtension = { allVersions?: Record<string, string>; name?: string; namespace?: string; version?: string; displayName?: string; description?: string; verified?: boolean; downloadCount?: number; averageRating?: number; reviewCount?: number; timestamp?: string; files?: { download?: string; icon?: string; readme?: string } };
 
 function normalizeOpenVsx(raw: OpenVsxExtension): MarketplaceSearchResult | null {
   const { namespace: publisher, name, version } = raw;
@@ -312,14 +327,19 @@ function normalizeOpenVsx(raw: OpenVsxExtension): MarketplaceSearchResult | null
 }
 
 async function resolveOpenVsxExtension(extensionId: string, version?: string): Promise<MarketplaceSearchResult | null> {
+  const raw = await fetchOpenVsxMetadata(extensionId, version);
+  const item = raw && normalizeOpenVsx(raw);
+  return item?.extension_id.toLowerCase() === extensionId.toLowerCase() && (!version || item.version === version) ? item : null;
+}
+
+async function fetchOpenVsxMetadata(extensionId: string, version?: string, timeoutMs?: number): Promise<OpenVsxExtension | null> {
   const [publisher, ...nameParts] = extensionId.split(".");
   const name = nameParts.join(".");
   const suffix = version ? `/${encodeURIComponent(version)}` : "";
-  const response = await registryFetch(`https://open-vsx.org/api/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}${suffix}`, { cache: "no-store" });
+  const response = await registryFetch(`https://open-vsx.org/api/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}${suffix}`, { cache: "no-store" }, timeoutMs);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Open VSX lookup returned ${response.status}`);
-  const item = normalizeOpenVsx(await response.json() as OpenVsxExtension);
-  return item?.extension_id.toLowerCase() === extensionId.toLowerCase() && (!version || item.version === version) ? item : null;
+  return response.json();
 }
 
 export async function marketplaceReadmeUrl(extensionId: string, version: string, registry: MarketplaceRegistry) {
@@ -332,9 +352,13 @@ export async function marketplaceReadmeUrl(extensionId: string, version: string,
 
 const REGISTRY_TIMEOUT_MS = 3_500;
 
-async function registryFetch(input: RequestInfo | URL, init: RequestInit): Promise<Response> {
-  const signal = AbortSignal.timeout(REGISTRY_TIMEOUT_MS);
+async function registryFetch(input: RequestInfo | URL, init: RequestInit, timeoutMs = REGISTRY_TIMEOUT_MS): Promise<Response> {
+  const signal = AbortSignal.timeout(timeoutMs);
   const provider = String(input).startsWith("https://open-vsx.org/") ? "openvsx" : "marketplace";
-  return observedFetch(provider, "registry_lookup", input, { ...init, signal });
+  try {
+    return await observedFetch(provider, "registry_lookup", input, { ...init, signal });
+  } catch (error) {
+    throw new Error(`The ${provider === "openvsx" ? "Open VSX" : "VS Marketplace"} request failed.`, { cause: error });
+  }
 }
 

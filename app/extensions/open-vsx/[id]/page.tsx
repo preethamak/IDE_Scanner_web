@@ -4,18 +4,13 @@ import { unstable_cache } from "next/cache";
 import { notFound } from "next/navigation";
 import ExtensionIcon from "@/app/ExtensionIcon";
 import ProfileReadme from "@/app/ProfileReadme";
-import { isConcreteVersion, listMarketplaceVersions, resolveMarketplaceSource } from "@/lib/marketplace";
+import { isConcreteVersion, openVsxProfile } from "@/lib/marketplace";
 import { getVersionProduct } from "@/lib/productData";
 import Link from "next/link";
 import { readMarketplaceText } from "@/lib/marketplaceText";
 
-const loadProfile = unstable_cache(async (id: string) => {
-  const [extension, versions] = await Promise.all([
-    resolveMarketplaceSource(id, "openvsx"),
-    listMarketplaceVersions(id, "openvsx"),
-  ]);
-  return extension ? { extension, versions: versions.slice(0, 120) } : null;
-}, ["open-vsx-profiles-v1"], { revalidate: 900, tags: ["registry-versions"] });
+const loadProfile = unstable_cache((id: string) => openVsxProfile(id, 6500),
+  ["open-vsx-profiles-v2"], { revalidate: 900, tags: ["registry-versions"] });
 
 type Route = { params: Promise<{ id: string }>; searchParams: Promise<{ version?: string | string[] }> };
 
@@ -32,14 +27,24 @@ export default async function OpenVsxProfile({ params, searchParams }: Route) {
   const { id } = await params;
   const { version: requested } = await searchParams;
   if (!/^[\w-]{1,128}\.[\w.-]{1,128}$/.test(id)) notFound();
-  const profile = await loadProfile(id);
+  const [namespace, ...nameParts] = id.split(".");
+  const publisherUrl = `https://open-vsx.org/extension/${encodeURIComponent(namespace)}/${encodeURIComponent(nameParts.join("."))}`;
+  let profile: Awaited<ReturnType<typeof loadProfile>>;
+  try {
+    profile = await loadProfile(id);
+  } catch {
+    return <main className="extensionProfile productExtensionProfile"><section className="profileSection">
+      <header><h1>{id} on Open VSX</h1></header>
+      <p>Open VSX couldn’t load this listing. Try again or open the listing on the marketplace.</p>
+      <a href={publisherUrl}>View on Open VSX</a>
+    </section></main>;
+  }
   if (!profile) notFound();
-  const { extension, versions } = profile;
+  const { extension } = profile;
+  const versions = profile.versions.slice(0, 120);
   const version = typeof requested === "string" ? requested : extension.version;
   if (!isConcreteVersion(version) || (version !== extension.version && !versions.some((release) => release.version === version))) notFound();
   const base = `/extensions/open-vsx/${encodeURIComponent(extension.extension_id)}`;
-  const [namespace, ...nameParts] = extension.extension_id.split(".");
-  const publisherUrl = `https://open-vsx.org/extension/${encodeURIComponent(namespace)}/${encodeURIComponent(nameParts.join("."))}`;
   const product = await getVersionProduct(extension.extension_id, version);
   const scan = product?.scan as Record<string, unknown> | null | undefined;
   const reportHref = scan?.id && await matchesOpenVsxArtifact(extension.extension_id, version, scan.artifact_sha256)

@@ -23,6 +23,8 @@ describe("listMarketplaceVersions", () => {
 
   it("keeps the Open VSX release order and excludes version aliases", async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({
+      namespace: "example",
+      name: "tool",
       version: "1.0.0",
       allVersions: { latest: "", "pre-release": "", "2.0.0-rc.1": "", "1.0.0": "", "0.9.0": "" },
     }));
