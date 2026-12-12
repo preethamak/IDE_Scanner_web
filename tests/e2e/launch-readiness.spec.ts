@@ -78,16 +78,35 @@ test("homepage search metadata and public evidence are available without JavaScr
   }
 });
 
-test("the homepage report and comparison point to the same published scan", async ({ page }) => {
-  await page.goto("/");
-  const reportPanel = page.getByRole("complementary", { name: "Public extension report" });
-  const report = await reportPanel.getByRole("link", { name: "Read the release report" }).getAttribute("href");
-  expect(report).toMatch(/^\/extensions\/[^/]+\/versions\/[^/]+\/scans\/[^/]+$/);
-  const [, , id, , version, , scanId] = report!.split("/");
-  const compare = await reportPanel.getByRole("link", { name: "Compare this release" }).getAttribute("href");
-  const params = new URL(compare!, "https://example.test").searchParams;
-  expect(params.get("extension")).toBe(decodeURIComponent(id));
-  expect(params.get("to")).toBe(decodeURIComponent(version));
-  expect(params.get("toScanId")).toBe(decodeURIComponent(scanId));
-  await expect(page.getByRole("img", { name: /Two packages with separated inspection layers/ })).toBeVisible();
-});
+for (const width of [390, 1440]) {
+  test(`homepage historical proof and exact public report are distinct at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    await expect(page.getByRole("textbox", { name: "Find an extension" })).toBeInViewport();
+    const art = page.locator("figure").filter({ has: page.getByText("Historical case study", { exact: false }) });
+    await expect(art.getByRole("img", { name: "Illustration of two layered extension packages" })).toBeVisible();
+    await expect(art.getByText("18.94.0", { exact: true })).toBeVisible();
+    await expect(art.getByText("Separate control", { exact: true })).toBeVisible();
+    await expect(art.getByText("18.95.0", { exact: true })).toBeVisible();
+    await expect(art.getByText(/Blocked · independently verified advisory match/)).toBeVisible();
+    await expect(art.locator("time")).toHaveAttribute("datetime", "2026-09");
+    const caseLink = art.getByRole("link", { name: "Read the Nx Console case study" });
+    await expect(caseLink).toHaveAttribute("href", "/research/nx-console-18-95-0");
+    await expect(page.getByRole("link", { name: "Compare two releases" })).toHaveAttribute("href", "/compare");
+
+    const reportPanel = page.getByRole("complementary", { name: "Public extension report" });
+    const report = reportPanel.getByRole("link", { name: "Read the release report" });
+    await expect(report).toHaveAttribute("href", /^\/extensions\/[^/]+\/versions\/[^/]+\/scans\/[^/]+$/);
+    await expect(reportPanel.locator("time")).toHaveAttribute("datetime", /^\d{4}-\d{2}-\d{2}T/);
+    await expect(reportPanel.getByRole("link", { name: /compare/i })).toHaveCount(0);
+    const reportHref = await report.getAttribute("href");
+    const heading = await reportPanel.getByRole("heading").textContent();
+    await report.click();
+    await expect(page).toHaveURL(new URL(reportHref!, page.url()).href);
+    await expect(page.locator("h1")).toContainText(heading!);
+    await page.goto("/");
+    await caseLink.click();
+    await expect(page).toHaveURL(/\/research\/nx-console-18-95-0$/);
+    await expect(page.locator("h1")).toContainText("Nx Console 18.95.0");
+  });
+}
