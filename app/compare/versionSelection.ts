@@ -34,7 +34,7 @@ function compareVersion(left: NonNullable<ReturnType<typeof parseVersion>>, righ
 
 export function chooseBaselineVersion(versions: Version[], preferred: string, target: string): string {
   const values = versions.map((item) => item.version || "").filter(Boolean);
-  if (preferred && preferred !== target && values.includes(preferred)) return preferred;
+  if (preferred) return preferred !== target && values.includes(preferred) ? preferred : "";
   const parsedTarget = parseVersion(target);
   const candidates = values.map((value) => ({ value, parsed: parseVersion(value) }));
   if (!parsedTarget || !values.includes(target) || candidates.some((candidate) => !candidate.parsed)) return "";
