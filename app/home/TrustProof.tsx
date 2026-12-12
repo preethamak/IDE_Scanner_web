@@ -1,65 +1,34 @@
 import Link from "next/link";
-import { ArrowRight, Bug, Database, Radar, ShieldCheck } from "lucide-react";
-import styles from "./authorityLanding.module.css";
+import { ArrowUpRight } from "lucide-react";
 import { getPublicMetrics } from "@/lib/publicMetrics";
+import styles from "./authorityLanding.module.css";
 
 export default async function TrustProof() {
   const metrics = await getPublicMetrics();
-  const dataAvailable = metrics.as_of !== null;
+  const date = metrics.as_of && new Date(metrics.as_of);
   const stats = [
-    {
-      value: dataAvailable ? formatCount(metrics.exact_releases_indexed) : "—",
-      label: "Releases indexed",
-      icon: Database,
-    },
-    {
-      value: dataAvailable ? formatCount(metrics.exact_releases_analyzed) : "—",
-      label: "Releases with complete analysis",
-      icon: ShieldCheck,
-    },
-    {
-      value: dataAvailable ? formatCount(metrics.known_bad_artifacts) : "—",
-      label: "Unsafe extensions confirmed",
-      icon: Bug,
-    },
-    {
-      value: dataAvailable ? formatCount(metrics.high_risk_reviews) : "—",
-      label: "High-risk releases reviewed",
-      icon: Radar,
-    },
-  ];
+    [metrics.exact_releases_analyzed, "Releases analyzed", "/registry?view=history"],
+    [metrics.high_risk_reviews, "High-risk reviews", "/metrics"],
+    [metrics.block_decisions, "Block decisions", "/detections"],
+    [metrics.known_bad_artifacts, "Known malicious packages", "/metrics"],
+  ] as const;
 
   return (
-    <section className={styles.trust} aria-labelledby="trust-heading">
-      <header>
-        <span id="trust-heading">The evidence is public. Check our work.</span>
-        <small>{dataAvailable ? "Live from the GuardRails registry" : "Registry data temporarily unavailable"}</small>
-      </header>
+    <section className={styles.trust} aria-label="Public registry metrics">
       <div>
-        {stats.map(({ value, label, icon: Icon }) => (
-          <article key={label}>
-            <Icon />
-            <strong>{value}</strong>
-            <span>{label}</span>
-          </article>
+        {stats.map(([value, label, href]) => (
+          <Link href={href} key={label}>
+            <strong>{date && value != null ? value.toLocaleString("en-US") : "—"}</strong>
+            <span>{label} <ArrowUpRight size={14} aria-hidden="true" /></span>
+          </Link>
         ))}
       </div>
       <footer>
-        <Link href="/detections">
-          See recent detections <ArrowRight />
-        </Link>
-        <Link href="/benchmark">
-          Inspect the frozen benchmark <ArrowRight />
-        </Link>
-        <Link href="/metrics">
-          How we measure <ArrowRight />
-        </Link>
+        {date ? <time dateTime={date.toISOString()}>Registry snapshot · {date.toISOString().slice(0, 10)} UTC</time>
+          : <span>Registry metrics temporarily unavailable</span>}
+        <Link href="/metrics">Metric definitions</Link>
+        <Link href="/benchmark">Benchmark</Link>
       </footer>
     </section>
   );
-}
-
-function formatCount(value: number | null) {
-  if (value == null) return "—";
-  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
