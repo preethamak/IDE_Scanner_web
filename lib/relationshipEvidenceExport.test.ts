@@ -12,9 +12,17 @@ describe("relationship evidence export", () => {
     expect(value).toEqual({
       declared: [{ extension_id: "partner.child", relationship: "extension_dependency" }],
       resolution: [{ extension_id: "partner.child", relationship: "extension_dependency", status: "scanned", resolved_extension_id: "partner.child", resolved_version: "1.0.0", resolved_artifact_sha256: "a".repeat(64) }],
-      requires_separate_review: false,
+      requires_separate_review: true,
     });
     expect(JSON.stringify(value)).not.toContain("do not export");
+  });
+
+  it("does not require separate review when there are no declared children", () => {
+    expect(exportRelationshipEvidence({})).toEqual({
+      declared: [],
+      resolution: [],
+      requires_separate_review: false,
+    });
   });
 
   it("requires separate review when a declared child is missing or incomplete", () => {

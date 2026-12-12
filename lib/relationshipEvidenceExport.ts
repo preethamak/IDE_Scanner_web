@@ -35,11 +35,8 @@ export function exportRelationshipEvidence(value: unknown) {
   return {
     declared,
     resolution,
-    requires_separate_review: resolution.length < declared.length || resolution.some((result) =>
-      result.status !== "scanned" ||
-      result.resolved_extension_id !== result.extension_id ||
-      !result.resolved_version ||
-      !result.resolved_artifact_sha256,
-    ),
+    // Relationship resolution identifies a scanned package, not a child approval.
+    // Neither export verifies an independent decision for the exact child artifact.
+    requires_separate_review: declared.length > 0,
   };
 }

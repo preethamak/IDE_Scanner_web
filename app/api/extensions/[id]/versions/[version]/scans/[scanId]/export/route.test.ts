@@ -58,6 +58,48 @@ describe("immutable scan evidence export", () => {
     expect(JSON.stringify(payload)).not.toContain('"advisories"');
   });
 
+  it("keeps a separately scanned blocked child under review when the parent is allowed", async () => {
+    mocks.getVersionScanProduct.mockResolvedValue({
+      scan: {
+        id: "scan-1",
+        extension_id: "publisher.extension",
+        version: "1.2.3",
+        analysis_status: "complete",
+        decision: "allow",
+        artifact_inventory: {
+          extension_relationship_inventory: {
+            entries: [{ extension_id: "partner.child", relationship: "extension_dependency" }],
+            resolution: [{
+              extension_id: "partner.child",
+              relationship: "extension_dependency",
+              status: "scanned",
+              resolved_extension_id: "partner.child",
+              resolved_version: "2.0.0",
+              resolved_artifact_sha256: "b".repeat(64),
+              decision: "block",
+            }],
+          },
+        },
+      },
+    });
+    const response = await GET(new Request("https://example.test"), context);
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload).toMatchObject({
+      outcome: { decision: "allow" },
+      relationship_evidence: {
+        resolution: [{
+          resolved_extension_id: "partner.child",
+          resolved_version: "2.0.0",
+          resolved_artifact_sha256: "b".repeat(64),
+          status: "scanned",
+        }],
+        requires_separate_review: true,
+      },
+    });
+    expect(payload.relationship_evidence.resolution[0]).not.toHaveProperty("decision");
+  });
+
   it("rejects non-terminal evidence", async () => {
     mocks.getVersionScanProduct.mockResolvedValue({
       scan: { id: "scan-1", analysis_status: "running" },

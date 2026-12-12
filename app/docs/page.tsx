@@ -314,8 +314,9 @@ export default function DocsPage() {
           <p>
             The <code>relationship_evidence</code> field lists declared child
             extensions and their resolved versions and hashes when available.
-            <code>requires_separate_review</code> flags children with incomplete
-            separate scan evidence. Each installation still needs its own decision.
+            <code>requires_separate_review</code> stays true when child extensions
+            are declared. A separate scan, version, and hash identify a child
+            artifact, but do not establish its approval.
           </p>
         </section>
 
