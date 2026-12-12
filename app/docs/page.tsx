@@ -45,6 +45,7 @@ export default function DocsPage() {
             <a href="#bulk">Bulk gate</a>
             <a href="#badges">Badges</a>
             <a href="#inventory">Public inventory</a>
+            <a href="#exports">Evidence exports</a>
             <a href="#sbom">CycloneDX SBOM</a>
             <a href="#mcp">MCP server</a>
           </nav>
@@ -293,6 +294,30 @@ export default function DocsPage() {
             responses are cacheable for up to five minutes.
           </p>
           <Code label="curl">{`curl -fsS "${HOST}/api/public/inventory" | jq '.totals'`}</Code>
+        </section>
+
+        <section className={styles.section} id="exports">
+          <h2><FileSearch /> Portable evidence exports</h2>
+          <span className={styles.endpoint}>
+            <span className={styles.method}>GET</span>
+            {"/api/extensions/{publisher.name}/versions/{version}/export"}
+          </span>
+          <span className={styles.endpoint}>
+            <span className={styles.method}>GET</span>
+            {"/api/extensions/{publisher.name}/versions/{version}/scans/{scan_id}/export"}
+          </span>
+          <p>
+            The version export uses the evidence available to your session.
+            Pass <code>?scanId=</code> to select a specific authorized scan. The
+            public immutable export identifies the exact published scan in the path.
+          </p>
+          <p>
+            The <code>relationship_evidence</code> field lists declared child
+            extensions and their resolved versions and hashes when available.
+            <code>requires_separate_review</code> stays true when child extensions
+            are declared. A separate scan, version, and hash identify a child
+            artifact, but do not establish its approval.
+          </p>
         </section>
 
         <section className={styles.section} id="sbom">

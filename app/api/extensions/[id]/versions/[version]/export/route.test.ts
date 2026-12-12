@@ -19,12 +19,52 @@ describe("immutable evidence exports", () => {
     expect((await GET(new Request("https://example.test/export?scanId=unavailable"), context)).status).toBe(404);
   });
   it("preserves the public version-only export and excludes internal scan fields", async () => {
-    mocks.read.mockResolvedValue({ scan: { id: "public-scan", analysis_status: "complete", private_notes: "must never export", source_preview: "secret source" }, findings: [{ rule_id: "network" }], dependencies: [] });
+    mocks.read.mockResolvedValue({ scan: { id: "public-scan", analysis_status: "complete", private_notes: "must never export", source_preview: "secret source", artifact_inventory: { extension_relationship_inventory: { entries: [{ extension_id: "partner.child", relationship: "extensionDependencies" }] } } }, findings: [{ rule_id: "network" }], dependencies: [] });
     const response = await GET(new Request("https://example.test/export"), context);
     expect(mocks.read).toHaveBeenCalledWith("publisher.extension", "1.0.0", undefined);
     expect(response.headers.get("content-disposition")).toBe('attachment; filename="guardrails-publisher.extension-1.0.0-evidence.json"');
-    const text = await response.text();
+    const payload = await response.json();
+    expect(payload.relationship_evidence).toMatchObject({ declared: [{ extension_id: "partner.child", relationship: "extension_dependency" }], requires_separate_review: true });
+    const text = JSON.stringify(payload);
     expect(text).not.toContain("must never export");
     expect(text).not.toContain("secret source");
+  });
+  it("does not let a parent allow clear a separately scanned blocked child", async () => {
+    mocks.read.mockResolvedValue({
+      scan: {
+        id: "public-scan",
+        analysis_status: "complete",
+        decision: "allow",
+        artifact_inventory: {
+          extension_relationship_inventory: {
+            entries: [{ extension_id: "partner.child", relationship: "extension_dependency" }],
+            resolution: [{
+              extension_id: "partner.child",
+              relationship: "extension_dependency",
+              status: "scanned",
+              resolved_extension_id: "partner.child",
+              resolved_version: "2.0.0",
+              resolved_artifact_sha256: "b".repeat(64),
+              decision: "block",
+            }],
+          },
+        },
+      },
+      findings: [],
+      dependencies: [],
+    });
+    const response = await GET(new Request("https://example.test/export"), context);
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload.relationship_evidence).toMatchObject({
+      resolution: [{
+        resolved_extension_id: "partner.child",
+        resolved_version: "2.0.0",
+        resolved_artifact_sha256: "b".repeat(64),
+        status: "scanned",
+      }],
+      requires_separate_review: true,
+    });
+    expect(payload.relationship_evidence.resolution[0]).not.toHaveProperty("decision");
   });
 });

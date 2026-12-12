@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { exportRelationshipEvidence } from "@/lib/relationshipEvidenceExport";
 import { requestScanEvidence } from "@/lib/requestScanEvidence";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     findings: product.findings,
     capabilities: scan.capabilities || {},
     dependencies: product.dependencies,
+    relationship_evidence: exportRelationshipEvidence(scan.artifact_inventory),
   };
   const fileName = `guardrails-${safePart(id)}-${safePart(version)}-evidence.json`;
   return new NextResponse(JSON.stringify(payload, null, 2), { headers: { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="${fileName}"`, "Cache-Control": "private, max-age=0, no-store" } });
