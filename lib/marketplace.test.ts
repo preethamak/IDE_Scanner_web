@@ -21,14 +21,28 @@ describe("listMarketplaceVersions", () => {
     expect(body.flags).toBe(1);
   });
 
+  it("keeps the Open VSX release order and excludes version aliases", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({
+      version: "1.0.0",
+      allVersions: { latest: "", "pre-release": "", "2.0.0-rc.1": "", "1.0.0": "", "0.9.0": "" },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const releases = await listMarketplaceVersions("Example.tool", "openvsx");
+    expect(releases.map((item) => item.version)).toEqual(["1.0.0", "2.0.0-rc.1", "0.9.0"]);
+    expect(releases.filter((item) => item.is_latest).map((item) => item.version)).toEqual(["1.0.0"]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects registry channel aliases as exact versions", () => {
     expect(isConcreteVersion("latest")).toBe(false);
     expect(isConcreteVersion("2.1.218")).toBe(true);
   });
 
-  it("returns an exact Marketplace identity without waiting for Open VSX", async () => {
+  it("returns both exact marketplace listings and preserves their separate metadata", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
-      expect(String(input)).toContain("marketplace.visualstudio.com");
+      if (String(input).includes("open-vsx.org")) {
+        return Response.json({ namespace: "github", name: "copilot", version: "2.0.0", verified: true });
+      }
       return {
         ok: true,
         json: async () => ({ results: [{ extensions: [{
@@ -38,7 +52,13 @@ describe("listMarketplaceVersions", () => {
     });
     vi.stubGlobal("fetch", fetch);
 
-    await expect(searchMarketplace("GitHub.copilot")).resolves.toMatchObject([{ extension_id: "GitHub.copilot" }]);
+    await expect(searchMarketplace("GitHub.copilot")).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ registry: "vs-marketplace", version: "1.0.0" }),
+      expect.objectContaining({ registry: "openvsx", version: "2.0.0" }),
+    ]));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fetch.mockClear();
+    await expect(searchMarketplace("https://open-vsx.org/extension/github/copilot")).resolves.toMatchObject([{ registry: "openvsx" }]);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 

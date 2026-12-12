@@ -1,4 +1,5 @@
 import { createPostgresClient } from "../lib/postgresDb.ts";
+import { isConcreteVersion } from "../lib/marketplaceVersion.ts";
 import { defaultMarketplacePageCount } from "./marketplace-pagination.mjs";
 
 const gallery = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery?api-version=7.2-preview.1";
@@ -77,23 +78,25 @@ async function marketplacePage(page) {
 function normalizeMarketplace(raw) {
   const publisher = raw.publisher?.publisherName || "unknown"; const name = raw.extensionName; const version = raw.versions?.[0] || {};
   const stats = Object.fromEntries((raw.statistics || []).map((item) => [String(item.statisticName).toLowerCase(), Number(item.value || 0)]));
-  const icon = version.files?.find((item) => item.assetType?.includes("Icons.Small"))?.source || "";
-  return { id: `${publisher}.${name}`, name, display_name: raw.displayName || name, publisher, description: raw.shortDescription || "", registry: "vs-marketplace", publisher_verified: Boolean(raw.publisher?.isDomainVerified || raw.publisher?.isVerified || String(raw.publisher?.flags || "").toLowerCase().includes("verified")), installs: stats.install || 0, rating: stats.averagerating || 0, icon_url: icon, last_published_at: version.lastUpdated || raw.lastUpdated || null, version: version.version || "", published_at: version.lastUpdated || null };
+  const icon = version.files?.find((item) => item.assetType === "Microsoft.VisualStudio.Services.Icons.Small")?.source
+    || version.files?.find((item) => item.assetType === "Microsoft.VisualStudio.Services.Icons.Default")?.source || "";
+  return { id: `${publisher}.${name}`, name, display_name: raw.displayName || name, publisher, description: raw.shortDescription || "", registry: "vs-marketplace", publisher_verified: raw.publisher?.isDomainVerified === true, installs: stats.install || 0, rating: stats.averagerating || 0, icon_url: icon, last_published_at: version.lastUpdated || raw.lastUpdated || null, version: version.version || "", published_at: version.lastUpdated || null };
 }
 
 async function openVsxTop() {
   const response = await fetch("https://open-vsx.org/api/-/search?size=100&sortBy=downloadCount&sortOrder=desc");
   if (!response.ok) return [];
   const payload = await response.json();
-  return (payload.extensions || []).map((raw) => ({ id: `${raw.namespace}.${raw.name}`, name: raw.name, display_name: raw.displayName || raw.name, publisher: raw.namespace, description: raw.description || "", registry: "openvsx", publisher_verified: Boolean(raw.verified), installs: Number(raw.downloadCount || 0), rating: Number(raw.averageRating || 0), icon_url: raw.files?.icon || "", last_published_at: raw.timestamp || null, version: raw.version || "", published_at: raw.timestamp || null }));
+  return (payload.extensions || []).map((raw) => ({ id: `${raw.namespace}.${raw.name}`, name: raw.name, display_name: raw.displayName || raw.name, publisher: raw.namespace, description: raw.description || "", registry: "openvsx", publisher_verified: raw.verified === true, installs: Number(raw.downloadCount || 0), rating: Number(raw.averageRating || 0), icon_url: raw.files?.icon || "", last_published_at: raw.timestamp || null, version: raw.version || "", published_at: raw.timestamp || null }));
 }
 
 async function versionsFor(extension) {
   if (extension.registry === "openvsx") {
     const response = await fetch(`https://open-vsx.org/api/${encodeURIComponent(extension.publisher)}/${encodeURIComponent(extension.name)}`);
     if (!response.ok) return [extension];
-    const raw = await response.json(); const values = Object.keys(raw.allVersions || {});
-    return (values.length ? values : [extension.version]).map((version, index) => ({ ...extension, version, published_at: version === raw.version ? raw.timestamp : null, is_latest: version === raw.version || index === 0, download_url: version === raw.version ? String(raw.files?.download || "") : `https://open-vsx.org/api/${encodeURIComponent(extension.publisher)}/${encodeURIComponent(extension.name)}/${encodeURIComponent(version)}/file/${encodeURIComponent(extension.publisher)}.${encodeURIComponent(extension.name)}-${encodeURIComponent(version)}.vsix` }));
+    const raw = await response.json();
+    const values = [...new Set([raw.version, ...Object.keys(raw.allVersions || {})].filter((version) => typeof version === "string" && isConcreteVersion(version)))];
+    return values.map((version) => ({ ...extension, version, published_at: version === raw.version ? raw.timestamp : null, is_latest: version === raw.version, download_url: version === raw.version ? String(raw.files?.download || "") : `https://open-vsx.org/api/${encodeURIComponent(extension.publisher)}/${encodeURIComponent(extension.name)}/${encodeURIComponent(version)}/file/${encodeURIComponent(extension.publisher)}.${encodeURIComponent(extension.name)}-${encodeURIComponent(version)}.vsix` }));
   }
   const payload = await queryGallery({ filters: [{ criteria: [{ filterType: 7, value: extension.id }], pageNumber: 1, pageSize: 1 }], flags: 402 });
   return (payload.results?.[0]?.extensions?.[0]?.versions || []).map((version, index) => ({ ...extension, version: version.version, published_at: version.lastUpdated || null, is_latest: index === 0, download_url: `https://marketplace.visualstudio.com/_apis/public/gallery/publishers/${encodeURIComponent(extension.publisher)}/vsextensions/${encodeURIComponent(extension.name)}/${encodeURIComponent(version.version)}/vspackage` }));
@@ -104,9 +107,28 @@ const [marketplacePages, openVsx] = await Promise.all([
   openVsxTop(),
 ]);
 const marketplace = marketplacePages.flat().map(normalizeMarketplace);
-const combined = [...marketplace, ...openVsx];
-const unique = new Map(); for (const item of combined.sort((a, b) => b.installs - a.installs)) if (!unique.has(item.id.toLowerCase())) unique.set(item.id.toLowerCase(), item);
-const cohort = [...unique.values()].slice(0, cohortLimit).map((item, index) => ({ ...item, catalog_rank: index + 1 }));
+const combined = [...marketplace, ...openVsx].filter((item) => item.name && item.publisher && isConcreteVersion(item.version));
+const candidates = new Map();
+for (const item of combined) {
+  const identity = item.id.toLowerCase();
+  const sources = candidates.get(identity) || new Map();
+  if (!sources.has(item.registry)) sources.set(item.registry, item);
+  candidates.set(identity, sources);
+}
+// The legacy storage key omits the provider. Keep established records on
+// their original source even if the other provider has more downloads.
+const existingSources = new Map();
+for (const batch of chunks([...new Set(combined.map((item) => item.id))], 200)) {
+  const result = await db.from("extensions").select("id,registry").in("id", batch);
+  if (result.error) throw result.error;
+  for (const row of result.data || []) existingSources.set(row.id.toLowerCase(), row);
+}
+const cohort = [...candidates].flatMap(([identity, sources]) => {
+  const existing = existingSources.get(identity);
+  const selected = existing ? sources.get(existing.registry) : sources.get("vs-marketplace") || sources.get("openvsx");
+  return selected ? [{ ...selected, id: existing?.id || selected.id }] : [];
+}).sort((left, right) => right.installs - left.installs)
+  .slice(0, cohortLimit).map((item, index) => ({ ...item, catalog_rank: index + 1 }));
 
 // Watched extensions outside the top cohort must still be refreshed. Otherwise a
 // user can watch a long-tail extension that is never version-detected, scanned, or
@@ -138,13 +160,14 @@ for (const extension of cohort) {
 
 let queued = 0;
 const queuedByRegistry = { "vs-marketplace": 0, openvsx: 0 };
+const releasesByRegistry = { "vs-marketplace": 0, openvsx: 0 };
 for (const extension of cohort) {
   const versions = await versionsFor(extension).catch(() => [extension]);
   const seenVersions = new Set();
   const rows = versions
     .map((item, index) => ({ extension_id: extension.id, version: item.version, registry: extension.registry, published_at: item.published_at, download_url: item.download_url || null, is_latest: Boolean(item.is_latest ?? index === 0), discovered_at: refreshStartedAt, last_seen_at: refreshStartedAt }))
     .filter((item) => {
-      if (!item.version || item.version.trim().toLowerCase() === "latest" || seenVersions.has(item.version)) return false;
+      if (!isConcreteVersion(String(item.version || "")) || seenVersions.has(item.version)) return false;
       seenVersions.add(item.version);
       return true;
     });
@@ -156,7 +179,17 @@ for (const extension of cohort) {
   if (existingVersionError) throw existingVersionError;
   const known = new Set(existingVersionBatches.flatMap((result) => result.data || []).map((item) => item.version));
   const newlyObserved = rows.filter((item) => !known.has(item.version) && item.is_latest);
-  if (rows.length) { const result = await db.from("extension_versions").upsert(rows, { onConflict: "extension_id,version" }); if (result.error) throw result.error; }
+  releasesByRegistry[extension.registry] += rows.length;
+  if (rows.length) {
+    const result = await db.from("extension_versions").upsert(rows, { onConflict: "extension_id,version" });
+    if (result.error) throw result.error;
+    const latest = rows.find((row) => row.is_latest);
+    if (latest) {
+      const cleared = await db.from("extension_versions").update({ is_latest: false })
+        .eq("extension_id", extension.id).eq("registry", extension.registry).eq("is_latest", true).neq("version", latest.version);
+      if (cleared.error) throw cleared.error;
+    }
+  }
   const monitoredReleases = new Set();
   for (const release of newlyObserved) if (await notifyWatchersOfRelease(extension.id, release.version)) monitoredReleases.add(release.version);
   for (const item of rows.slice(0, 4)) {
@@ -229,8 +262,6 @@ async function notifyWatchersOfRelease(extensionId, version) {
   return true;
 }
 
-const releasesByRegistry = { "vs-marketplace": 0, openvsx: 0 };
-for (const item of cohort) releasesByRegistry[item.registry] += 1;
 for (const registry of ["vs-marketplace", "openvsx"]) {
   const id = refreshIds.get(registry);
   if (!id) continue;

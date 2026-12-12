@@ -50,34 +50,50 @@ const marketplace = (await Promise.all(
 )).flat();
 const marketplaceById = new Map(marketplace.map((item) => [item.id.toLowerCase(), item]));
 const parsed = rows.map(parseReleaseRow);
-const catalog = parsed.map((item) => buildCatalog(item, marketplaceById.get(item.extensionId.toLowerCase())));
+const byExtension = new Map();
+for (const item of parsed) {
+  const id = item.extensionId.toLowerCase();
+  const releases = byExtension.get(id) || [];
+  releases.push(item);
+  byExtension.set(id, releases);
+}
+const catalog = [];
+const products = {};
+for (const [id, reports] of byExtension) {
+  const marketplace = marketplaceById.get(id);
+  const registry = reports.some((item) => reportRegistry(item) === "vs-marketplace") ? "vs-marketplace" : "openvsx";
+  const sourceReports = reports.filter((item) => reportRegistry(item) === registry)
+    .sort((left, right) => right.version.localeCompare(left.version, "en", { numeric: true })
+      || right.scan.scanned_at.localeCompare(left.scan.scanned_at));
+  const byVersion = new Map();
+  for (const item of sourceReports) if (!byVersion.has(item.version)) byVersion.set(item.version, item);
+  const latest = (registry === "vs-marketplace" && byVersion.get(marketplace?.version)) || sourceReports[0];
+  const extension = buildCatalog(latest, registry === "vs-marketplace" ? marketplace : undefined);
+  catalog.push(extension);
+  products[id] = {
+    // The full report stays in private D1. The mirror retains the release
+    // summary for each version and all public scan IDs for that source.
+    detail_state: "summary_only",
+    extension,
+    versions: [...byVersion.values()].map((item) => buildVersion(item, extension, item.version === latest.version)),
+    scans: sourceReports.map((item) => ({
+      version: item.version,
+      scan: item.scan,
+      findings: [],
+      files: [],
+      dependencies: [],
+    })),
+  };
+}
 const catalogById = new Map(catalog.map((item) => [item.id.toLowerCase(), item]));
-const inventoryItems = parsed.map((item) => normalizeInventory(item, catalogById.get(item.extensionId.toLowerCase())));
+const inventoryItems = parsed.map((item) => {
+  const extension = catalogById.get(item.extensionId.toLowerCase());
+  return normalizeInventory(item, extension?.registry === reportRegistry(item) ? extension : undefined);
+});
 const feed = inventoryItems
   .filter((item) => item.decision === "review" || item.decision === "block")
   .sort((left, right) => severityRank(right.severity) - severityRank(left.severity) || String(right.scanned_at).localeCompare(String(left.scanned_at)))
   .slice(0, 80);
-  const products = Object.fromEntries(parsed.map((item) => {
-    const extension = catalogById.get(item.extensionId.toLowerCase());
-    const version = buildVersion(item, extension);
-    return [item.extensionId.toLowerCase(), {
-      // Full evidence remains in app_scan_reports and is served through the
-      // private D1 binding. The public registry is an indexed catalogue and
-      // deliberately carries a bounded summary so 10k products remain within
-      // D1 and Worker response limits. Consumers must not present this as a
-      // complete immutable report when the private report is unavailable.
-      detail_state: "summary_only",
-      extension,
-      versions: [version],
-      scans: [{
-        version: item.version,
-        scan: item.scan,
-        findings: [],
-        files: [],
-        dependencies: [],
-      }],
-    }];
-  }));
 
 const generatedAt = new Date().toISOString();
 const snapshot = {
@@ -189,6 +205,10 @@ function parseReleaseRow(row) {
   };
 }
 
+function reportRegistry(item) {
+  return item.scan.artifact_identity?.registry === "openvsx" ? "openvsx" : "vs-marketplace";
+}
+
 function buildCatalog(item, marketplace) {
   const [publisher, ...nameParts] = item.extensionId.split(".");
   const name = nameParts.join(".") || item.extensionId;
@@ -198,13 +218,13 @@ function buildCatalog(item, marketplace) {
     display_name: String(marketplace?.displayName || name),
     publisher: String(marketplace?.publisher || publisher || "unknown"),
     description: String(marketplace?.description || item.scan.description || ""),
-    registry: "vs-marketplace",
+    registry: reportRegistry(item),
     publisher_verified: Boolean(marketplace?.publisherVerified),
     installs: Number(marketplace?.installs || 0),
     rating: Number(marketplace?.rating || 0),
     icon_url: String(marketplace?.iconUrl || ""),
     repository_url: "",
-    last_published_at: marketplace?.lastPublishedAt || null,
+    last_published_at: marketplace?.version === item.version ? marketplace.lastPublishedAt : null,
     catalog_rank: marketplace?.rank ?? null,
     latest_version: item.version,
     // The exact report is available under products[id].scans. Avoid copying
@@ -213,14 +233,14 @@ function buildCatalog(item, marketplace) {
   };
 }
 
-function buildVersion(item, extension) {
+function buildVersion(item, extension, isLatest) {
   return {
     extension_id: item.extensionId,
     version: item.version,
-    registry: "vs-marketplace",
-    published_at: extension?.last_published_at || null,
-    download_url: marketplaceDownloadUrl(item.extensionId, item.version),
-    is_latest: true,
+    registry: reportRegistry(item),
+    published_at: extension?.latest_version === item.version ? extension.last_published_at : null,
+    download_url: reportRegistry(item) === "vs-marketplace" ? marketplaceDownloadUrl(item.extensionId, item.version) : null,
+    is_latest: isLatest,
     latest_scan_id: item.scan.id,
     scan_state: item.scan.analysis_status,
     decision: item.scan.decision,
@@ -304,7 +324,7 @@ async function marketplacePage(page) {
       displayName: String(raw.displayName || name),
       publisher,
       description: String(raw.shortDescription || ""),
-      publisherVerified: Boolean(raw.publisher?.isDomainVerified || String(raw.publisher?.flags || "").toLowerCase().includes("verified")),
+      publisherVerified: raw.publisher?.isDomainVerified === true,
       installs: Number(stats.install || 0),
       rating: Number(stats.averagerating || 0),
       iconUrl: String(file?.source || ""),

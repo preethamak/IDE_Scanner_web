@@ -1,11 +1,13 @@
 import DossierSectionHead from "@/app/dossier/DossierSectionHead";
-import type { ReportScan } from "@/lib/reportContract";
+import { scannedMarketplace, type ReportScan } from "@/lib/reportContract";
 
 export default function ProvenanceSection({ scan }: { scan: ReportScan }) {
   const artifacts = object(scan.artifacts);
+  const marketplace = scannedMarketplace(scan);
   return <>
     <DossierSectionHead eyebrow="Scan details" title="Package and scanner details" detail="Use the package hash to identify the download that was scanned." />
     <div className="provenanceList">
+      <Fact label="Scanned registry" value={marketplace === "openvsx" ? "Open VSX" : marketplace === "vs-marketplace" ? "VS Marketplace" : "Not recorded"} />
       <Fact label="Package SHA-256" value={scan.artifact_sha256} />
       <Fact label="Scanner build" value={String(scan.scanner_build || "Not recorded")} />
       <Fact label="Ruleset" value={String(scan.ruleset_version || "Not recorded")} />

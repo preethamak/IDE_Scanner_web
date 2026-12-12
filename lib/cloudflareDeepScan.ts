@@ -108,7 +108,7 @@ export async function queueCloudflareDeepScan(extensionId: string, requestedVers
   const supportError = deepScanSupportError(marketplace);
   if (supportError) throw new DeepScanUnsupportedError(supportError);
   const canonicalExtensionId = String(catalog?.id || marketplace?.extension_id || extensionId);
-  const version = requestedVersion || String(catalog?.latest_version || marketplace?.version || "");
+  const version = requestedVersion || String(marketplace?.version || catalog?.latest_version || "");
   if (!version) throw new Error("No published version is available for this extension.");
   const active = await db.prepare("SELECT * FROM app_scan_jobs WHERE extension_id=? AND version=? AND profile='deep' AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1").bind(canonicalExtensionId, version).first<Row>();
   if (active) {
@@ -164,7 +164,7 @@ export async function queueCloudflareGuestDeepScan(extensionId: string, requeste
   const supportError = deepScanSupportError(marketplace);
   if (supportError) throw new DeepScanUnsupportedError(supportError);
   const canonicalExtensionId = String(catalog?.id || marketplace?.extension_id || extensionId);
-  const version = requestedVersion || String(catalog?.latest_version || marketplace?.version || "");
+  const version = requestedVersion || String(marketplace?.version || catalog?.latest_version || "");
   if (!version) throw new Error("No published version is available for this extension.");
   const scanId = !force ? await reusableCloudflareScanId(db, canonicalExtensionId, version) : null;
   if (scanId) return withCloudflareReportUrl({ status: "complete", scan_id: scanId, reused: true, extension_id: canonicalExtensionId, version, trial_remaining: trial.remaining });
@@ -401,6 +401,7 @@ export async function getCloudflareScanProduct(extensionId: string, version: str
     extension_id: extensionId,
     version,
     artifact_sha256: String(reportRow.artifact_sha256 || identity.sha256 || ""),
+    artifact_identity: { registry: identity.registry, target_platform: identity.target_platform },
     profile: String(metadata.profile || "deep"),
     schema_version: String(metadata.schema_version || "unknown"),
     scanner_version: String(metadata.scanner_version || "unknown"),
@@ -528,6 +529,7 @@ export async function getCloudflareScanSummary(extensionId: string, version: str
     extension_id: row.extension_id,
     version: row.version,
     artifact_sha256: row.artifact_sha256,
+    artifact_identity: scan.artifact_identity,
     created_at: row.created_at,
     scanned_at: scan.scanned_at,
     analysis_status: scan.analysis_status,

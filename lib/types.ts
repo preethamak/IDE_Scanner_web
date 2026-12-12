@@ -248,6 +248,7 @@ export type MarketplaceSearchResult = {
   icon_url: string;
   registry?: "vs-marketplace" | "openvsx";
   download_url?: string;
+  readme_url?: string;
   scan_supported?: boolean;
   scan_support_reason?: string;
 };
@@ -278,6 +279,8 @@ export type DiscoveryResponse = {
   query: string;
   normalized_query?: string;
   exact_match: DiscoveryResult | null;
+  exact_matches?: DiscoveryResult[];
+  unavailable_registries?: NonNullable<MarketplaceSearchResult["registry"]>[];
   matching_extensions: DiscoveryResult[];
   related_extensions: DiscoveryResult[];
   matching_publishers: PublisherDiscoveryResult[];
