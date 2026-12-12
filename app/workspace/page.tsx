@@ -46,17 +46,17 @@ function WorkspaceGate() {
   const clineAlert = sampleAlerts[0];
   const eslintWatch = sampleWatches[2];
   return <main className={styles.gate}>
-    <section className={styles.gateCopy}><span><i/> GuardRails workspace</span><h1>Keep every release decision beside its evidence.</h1><p>Monitor exact versions, route meaningful changes to an owner, and preserve the rationale behind each decision.</p><div className={styles.stateActions}><Link href="/account?next=/workspace">Create your workspace <ArrowRight/></Link><Link href="/registry">Browse public reports</Link></div><small>No credit card required · Public reports stay open</small></section>
-    <section className={styles.gatePreview} aria-label="Example workspace preview">
-      <header><span>Example workspace</span><em>Sample data</em></header>
+    <section className={styles.gateCopy}><Link className={styles.back} href="/">← GuardRails</Link><span>Team workspace</span><h1>Keep every release decision beside its evidence.</h1><p>Track versions, assign reviews and record approvals.</p><div className={styles.stateActions}><Link href="/account?next=/workspace">Create your workspace <ArrowRight/></Link><Link href="/registry">Browse public reports</Link></div><small>No credit card required</small></section>
+    <section className={styles.gatePreview} aria-label="Review queue preview">
+      <header><span>Review queue</span><em>Sample data</em></header>
       <div className={styles.previewMetrics}>
         <article><strong>{sampleDecisions.length}</strong><span>Need review</span></article>
         <article><strong>{sampleWatches.length}</strong><span>Monitored</span></article>
-        <article><strong>1</strong><span>Open alert</span></article>
+        <article><strong>{sampleAlerts.filter(alert => alert.state === "open").length}</strong><span>Open alerts</span></article>
       </div>
-      <div className={styles.previewItem}><b>UP</b><div><strong>{displayName(clineWatch)} · {clineDecision.extension_id}</strong><small>{clineWatch.baseline_version} → {clineDecision.version}</small></div><span>{clineAlert.title.replace(/^Cline /, "")}</span><em>Review</em></div>
-      <div className={styles.previewItem}><b>BL</b><div><strong>{displayName(eslintWatch)} · {eslintWatch.extension_id}</strong><small>Baseline {eslintWatch.baseline_version} approved</small></div><span>No meaningful change</span><em className={styles.safe}>Ready</em></div>
-      <p className={styles.previewNote}>Illustrative sample rows — your workspace starts empty and fills with your own extensions.</p>
+      <div className={styles.previewItem}><b aria-hidden="true">CL</b><div><strong>{displayName(clineWatch)}</strong><small>{clineWatch.baseline_version} → {clineDecision.version}</small></div><span>{clineAlert.title.replace(/^Cline /, "")}</span><em>Review</em></div>
+      <div className={styles.previewItem}><b aria-hidden="true">ES</b><div><strong>{displayName(eslintWatch)}</strong><small>Baseline {eslintWatch.baseline_version} approved</small></div><span>No meaningful change</span><em className={styles.safe}>Ready</em></div>
+      <p className={styles.previewNote}>Your workspace starts empty.</p>
     </section>
   </main>;
 }
