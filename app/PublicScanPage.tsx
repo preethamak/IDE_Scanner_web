@@ -18,7 +18,8 @@ const sorts = new Set(["recent", "severity", "name"]);
 export default async function ExtensionRegistryPage({ searchParams }: { searchParams: Promise<{ q?: string; view?: string; page?: string; retry?: string; filter?: string; outcome?: string; severity?: string; sort?: string }> }) {
   const { q, view, page: rawPage, retry, filter, outcome: rawOutcome, severity: rawSeverity, sort: rawSort } = await searchParams;
   const historyView = view === "history";
-  const page = Math.max(1, Number.parseInt(rawPage || "1", 10) || 1);
+  const requestedPage = Number(rawPage);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const initialQuery = String(filter || "").trim();
   const initialOutcome = outcomes.has(rawOutcome || "") ? rawOutcome as "all" | "allow" | "review" | "block" | "incomplete" : "all";
   const initialSeverity = severities.has(rawSeverity || "") ? rawSeverity as "all" | "critical" | "high" | "medium" | "low" | "info" : "all";
@@ -46,7 +47,7 @@ export default async function ExtensionRegistryPage({ searchParams }: { searchPa
   };
   return <main className={styles.page}>
     <section className={styles.hero}>
-      <div className={styles.heroCopy}><span className={styles.eyebrow}><i/> Extension intelligence</span><h1>Know what runs{" "}<br/>in your editor.</h1><p>Search any VS Code or Open VSX extension. Search by name or ID, confirm you found the right one, and read what each release can access before installing.</p></div>
+      <div className={styles.heroCopy}><span className={styles.eyebrow}><i/> Extension intelligence</span><h1>Know what runs{" "}<br/>in your editor.</h1><p>Find a VS Code or Open VSX extension by name, ID or Marketplace URL.</p></div>
       <div className={styles.searchPanel}><div className={styles.searchHeading}><span><ScanSearch/> Search the registry</span><small>Marketplace + Open VSX</small></div><div className={styles.discoverySearch}><ExtensionSearch initialQuery={q || ""} submitLabel="Find extension"/></div><div className={styles.popular}><span>Popular</span>{popular.map((name) => <Link key={name} href={`/registry?q=${encodeURIComponent(name)}`}>{name}</Link>)}</div><footer><ShieldCheck/><span>Results separate exact matches from similar names.</span></footer></div>
     </section>
 
@@ -58,6 +59,14 @@ export default async function ExtensionRegistryPage({ searchParams }: { searchPa
     </section>
 
     }
+
+    <section className={styles.catalog}>
+      <header className={styles.catalogHeader}><div><span className={styles.eyebrow}><i/> {historyView ? "Published report history" : "Current public set"}</span><h2>{historyView ? <>Published <br/>releases.</> : <>Recently analyzed <br/>extensions.</>}</h2></div><p>{historyView ? "Browse reports for specific extension versions. Each report records the analyzed package and the scanner that produced its findings." : "Every report covers one exact release. Open a report to see the package identity, findings, and analysis coverage."}</p></header>
+      <nav className={styles.viewTabs} aria-label="Registry report view"><Link className={!historyView ? styles.viewTabActive : ""} href="/registry">Current public reports {!unavailable ? <strong>{inventory.totals.releases.toLocaleString()}</strong> : null}</Link><Link className={historyView ? styles.viewTabActive : ""} href="/registry?view=history">Published report history <strong>{history?.total.toLocaleString() || "Browse"}</strong></Link></nav>
+      {!unavailable ? <InventoryClient inventory={reportInventory} totalCount={history?.total ?? inventory.totals.releases} resultDescription={historyView ? "Published results are pinned to their exact artifact." : "Latest completed report for each analyzed package"} initialQuery={initialQuery} initialOutcome={initialOutcome} initialSeverity={initialSeverity} initialSort={initialSort}/> : null}
+      {!unavailable && history && history.total > HISTORY_PAGE_SIZE ? <nav className={styles.pageNav} aria-label="Published report pages"><span>Page {page} of {Math.ceil(history.total / HISTORY_PAGE_SIZE)}</span>{page > 1 ? <Link href={`/registry?view=history&page=${page - 1}`}>Previous</Link> : null}{page * HISTORY_PAGE_SIZE < history.total ? <Link href={`/registry?view=history&page=${page + 1}`}>Next</Link> : null}</nav> : null}
+      {!unavailable && !historyView && inventory.totals.releases > INVENTORY_PAGE_SIZE ? <nav className={styles.pageNav} aria-label="Current public report pages"><span>Page {page} of {Math.ceil(inventory.totals.releases / INVENTORY_PAGE_SIZE)}</span>{page > 1 ? <Link href={pageHref(page - 1)}>Previous</Link> : null}{page * INVENTORY_PAGE_SIZE < inventory.totals.releases ? <Link href={pageHref(page + 1)}>Next</Link> : null}</nav> : null}
+    </section>
 
     {spotlight && !unavailable && !historyView && !q && page === 1 ? <section className={styles.signalRoom}>
       <div className={styles.signalIntro}>
@@ -79,13 +88,21 @@ export default async function ExtensionRegistryPage({ searchParams }: { searchPa
       </article>
     </section> : null}
 
-    <section className={styles.catalog}>
-      <header className={styles.catalogHeader}><div><span className={styles.eyebrow}><i/> {historyView ? "Published report history" : "Current public set"}</span><h2>{historyView ? <>Published<br/>releases.</> : <>Recently analyzed<br/>extensions.</>}</h2></div><p>{historyView ? "Browse reports for specific extension versions. Each report records the analyzed package and the scanner that produced its findings." : "Every report covers one exact release. Open a report to see the package identity, findings, and analysis coverage."}</p></header>
-      <nav className={styles.viewTabs} aria-label="Registry report view"><Link className={!historyView ? styles.viewTabActive : ""} href="/registry">Current public reports {!unavailable ? <strong>{inventory.totals.releases.toLocaleString()}</strong> : null}</Link><Link className={historyView ? styles.viewTabActive : ""} href="/registry?view=history">Published report history <strong>{history?.total.toLocaleString() || "Browse"}</strong></Link></nav>
-      {!unavailable ? <InventoryClient inventory={reportInventory} totalCount={history?.total ?? inventory.totals.releases} resultDescription={historyView ? "Published results are pinned to their exact artifact." : "Latest completed report for each analyzed package"} initialQuery={initialQuery} initialOutcome={initialOutcome} initialSeverity={initialSeverity} initialSort={initialSort}/> : null}
-      {!unavailable && history && history.total > HISTORY_PAGE_SIZE ? <nav className={styles.pageNav} aria-label="Published report pages"><span>Page {page} of {Math.ceil(history.total / HISTORY_PAGE_SIZE)}</span>{page > 1 ? <Link href={`/registry?view=history&page=${page - 1}`}>Previous</Link> : null}{page * HISTORY_PAGE_SIZE < history.total ? <Link href={`/registry?view=history&page=${page + 1}`}>Next</Link> : null}</nav> : null}
-      {!unavailable && !historyView && inventory.totals.releases > INVENTORY_PAGE_SIZE ? <nav className={styles.pageNav} aria-label="Current public report pages"><span>Page {page} of {Math.ceil(inventory.totals.releases / INVENTORY_PAGE_SIZE)}</span>{page > 1 ? <Link href={pageHref(page - 1)}>Previous</Link> : null}{page * INVENTORY_PAGE_SIZE < inventory.totals.releases ? <Link href={pageHref(page + 1)}>Next</Link> : null}</nav> : null}
-    </section>
+    {/* InventoryClient shows only the first 24 results before interaction. */}
+    {!historyView && !unavailable && !q && !initialQuery && initialOutcome === "all" &&
+      initialSeverity === "all" && inventory.items.length > 0 && (
+      <details className={styles.directory}>
+        <summary>Extension index · {inventory.items.length} profiles on this page</summary>
+        <nav aria-label="Extension profiles on this page">
+          {[...inventory.items].sort((a, b) => a.extension_id.localeCompare(b.extension_id, "en"))
+            .map(item => (
+              <Link key={item.scan_id} prefetch={false} href={`/extensions/${encodeURIComponent(item.extension_id)}`}>
+                {item.extension_id}
+              </Link>
+            ))}
+        </nav>
+      </details>
+    )}
 
     <section className={styles.trustStrip}><PackageCheck/><div><span>Version-specific</span><strong>A decision never silently follows an extension update.</strong><p>“Analyzed” describes only the analyzed artifact and available evidence. It is not a guarantee of safety.</p></div><Link href="/research">How analysis works <ArrowRight/></Link></section>
   </main>;
