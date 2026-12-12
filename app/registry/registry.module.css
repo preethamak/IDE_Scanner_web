@@ -62,3 +62,13 @@
   .snapshot strong { font-size: 1.25rem; overflow-wrap: anywhere; }
   .card > footer, .cardFacts { flex-wrap: wrap; }
 }
+.trustStrip span, .trustStrip p { color: var(--ledger-muted); }
+.trustStrip > a { color: var(--ledger-signal-ink); }
+.searchHeading { flex-wrap: wrap; gap: 4px; }
+.discoverySearch :global(.extensionSearch) { margin-top: 0; }
+.discoverySearch :global(.extensionSearch form:focus-within) { outline: 2px solid var(--ledger-focus); outline-offset: 2px; }
+.discoverySearch :global(.extensionSearch form button) { background: var(--ledger-signal) !important; color: white !important; }
+@media (max-width: 680px) {
+  .popular { flex-wrap: wrap; overflow: visible; }
+  .discoverySearch :global(.extensionSearch input) { font-size: 16px !important; }
+}
