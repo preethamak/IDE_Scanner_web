@@ -19,7 +19,7 @@ import ReleaseTimeline from "@/app/extensions/ReleaseTimeline";
 import PermissionPassport from "@/app/extensions/PermissionPassport";
 import PermissionDiffCard from "@/app/extensions/PermissionDiffCard";
 import { buildPermissionPassport } from "@/lib/permissionPassport";
-import type { ReportFile } from "@/lib/reportContract";
+import { scannedMarketplace, type ReportFile } from "@/lib/reportContract";
 import { extensionPageModel, scanDecision } from "@/lib/extensionPageModel";
 
 // Public extension profiles are safe to serve from ISR. User-specific scan
@@ -60,10 +60,12 @@ export default async function ExtensionPage({
     version === "unknown"
       ? null
       : await getVersionProduct(product.extension.id, version);
-  const scan =
+  const currentScan =
     (versionProduct?.scan as Record<string, unknown> | null | undefined) ||
     product.scan;
-  const files = (versionProduct?.files || []) as ReportFile[];
+  const registry = currentScan ? scannedMarketplace(currentScan) : undefined;
+  const scan = !registry || registry === product.extension.registry ? currentScan : null;
+  const files = (scan ? versionProduct?.files || [] : []) as ReportFile[];
   const pageModel = extensionPageModel(product.extension.id, version, scan);
   const decision = pageModel.decision;
   const reportHref = pageModel.reportHref;
@@ -141,7 +143,7 @@ export default async function ExtensionPage({
           <strong>
             {product.extension.publisher}
             {product.extension.publisher_verified ? (
-              <BadgeCheck size={15} />
+              <BadgeCheck size={15} aria-label={product.extension.registry === "openvsx" ? "Verified by Open VSX" : "Verified publisher domain on VS Marketplace"} />
             ) : null}
           </strong>
         </span>
@@ -203,6 +205,7 @@ export default async function ExtensionPage({
           <ProfileReadme
             extensionId={product.extension.id}
             version={version}
+            registry={product.extension.registry === "openvsx" ? "openvsx" : "vs-marketplace"}
             scanId={String(scan?.id || "")}
             files={files}
             documentationUrl={publisherReadmeHref}

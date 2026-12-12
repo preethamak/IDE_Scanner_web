@@ -10,9 +10,10 @@ describe("extension search empty-state behavior", () => {
     expect(source).toContain("aria-invalid={Boolean(error)}");
   });
 
-  it("keeps a related-results path for broad searches and invalid-name feedback", () => {
+  it("distinguishes related results, no matches, and partial outages", () => {
     expect(source).toContain('label="Related extensions"');
-    expect(source).toContain("items={relatedExtensions}");
-    expect(source).toContain('Please enter an extension name</p>');
+    expect(source).toContain("items={data.related_extensions}");
+    expect(source).toContain('No results for <code>{data.query}</code>');
+    expect(source).toContain('data.unavailable_registries?.length');
   });
 });

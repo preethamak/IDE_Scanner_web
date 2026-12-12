@@ -1,14 +1,18 @@
 import 'server-only';
+import { publishedReportCorrection } from '@/lib/publishedReportCorrections';
 import { privateDb } from '@/lib/cloudflarePrivate';
 import { auditedMutation, OperationError, requiredText, revision } from './mutations';
-export type ReportNotice = {scan_id:string;extension_id:string;version:string;artifact_sha256:string;state:string;public_note:string;revision:number;updated_at:string};
+export type ReportNotice = {scan_id:string;extension_id:string;version:string;artifact_sha256:string;state:string;public_note:string;revision:number;updated_at:string;reference_url?:string};
 export async function reportNotice(scanId:string):Promise<ReportNotice|null> {
  return privateDb().prepare('SELECT scan_id,extension_id,version,artifact_sha256,state,public_note,revision,updated_at FROM app_report_notices WHERE scan_id=?').bind(scanId).first<ReportNotice>();
 }
 export async function attachReportNotice(product:Record<string,unknown>|null):Promise<Record<string,unknown>|null> {
  if(!product?.scan||typeof product.scan!=='object')return product;
  const scan=product.scan as Record<string,unknown>;
- try{const notice=await reportNotice(String(scan.id||''));return{...product,scan:{...scan,report_notice:notice,report_notice_availability:'available',assessment_current:!notice||notice.state==='resolved'}};}
+ const scanId=String(scan.id||'');
+ const correction=publishedReportCorrection(scanId);
+ if(correction)return{...product,scan:{...scan,report_notice:correction,report_notice_availability:'available',assessment_current:false}};
+ try{const notice=await reportNotice(scanId);return{...product,scan:{...scan,report_notice:notice,report_notice_availability:'available',assessment_current:!notice||notice.state==='resolved'}};}
  catch{return{...product,scan:{...scan,report_notice_availability:'unavailable'}};}
 }
 export async function saveNotice(b:Record<string,unknown>,actor:string,identity:{id:string;extension_id:string;version:string;artifact_sha256:string}) {

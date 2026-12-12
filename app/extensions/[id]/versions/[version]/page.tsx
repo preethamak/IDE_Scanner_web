@@ -2,6 +2,7 @@ import type { ReportNotice } from "@/lib/admin/reportNotices";
 import ReportNoticeBanner from "@/app/ReportNoticeBanner";
 import { notFound } from "next/navigation";
 import PublicSecuritySummary from "@/app/PublicSecuritySummary";
+import { scannedMarketplace } from "@/lib/reportContract";
 import { getExtensionProduct, getVersionProduct } from "@/lib/productData";
 
 // This is a public, exact-release summary. Keep it on ISR so a burst of
@@ -16,8 +17,10 @@ export default async function VersionPage({ params }: { params: Promise<{ id: st
     getExtensionProduct(id),
     getVersionProduct(id, version),
   ]);
-  if (!extensionProduct) notFound();
-  const scan = versionProduct?.scan as Record<string, unknown> | null | undefined;
+  if (!extensionProduct || (!versionProduct && !extensionProduct.versions.some((item) => item.version === version))) notFound();
+  const result = versionProduct?.scan as Record<string, unknown> | null | undefined;
+  const registry = result ? scannedMarketplace(result) : undefined;
+  const scan = !registry || registry === extensionProduct.extension.registry ? result : null;
   const scanId = scan?.id ? String(scan.id) : "";
   const fullAnalysisHref = scanId ? `/extensions/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : undefined;
   const versions = scan

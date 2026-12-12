@@ -9,6 +9,19 @@ describe("public Marketplace search", () => {
     vi.useRealTimers();
   });
 
+  it("reports a provider outage alongside the exact matches still available", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("open-vsx.org")) return new Response(null, { status: 503 });
+      return Response.json({ results: [{ extensions: [{ extensionName: "tool", publisher: { publisherName: "Example" }, versions: [{ version: "1.0.0" }] }] }] });
+    }));
+    const response = await GET(new Request("https://guardrails.example/api/marketplace/search?q=example.tool"));
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({
+      exact_matches: [{ extension_id: "Example.tool", registry: "vs-marketplace" }],
+      unavailable_registries: ["openvsx"],
+    });
+  });
+
   it.each(["VyperGuard", "Vyper-Guard"])("keeps the exact display-name match for %s ahead of the result cap", async (query) => {
     vi.useFakeTimers();
     const exact = {

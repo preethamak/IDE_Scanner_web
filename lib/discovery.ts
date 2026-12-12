@@ -28,7 +28,8 @@ export function buildDiscoveryResponse(query: string, items: MarketplaceSearchRe
       icon_state: item.icon_url ? "published" : "fallback",
     };
   });
-  const exact_match = enriched.find((item) => item.match_reason === "exact_identity" || item.match_reason === "exact_name") || null;
+  const exact_matches = enriched.filter((item) => item.match_reason === "exact_identity" || item.match_reason === "exact_name");
+  const exact_match = exact_matches[0] || null;
   const matching_extensions = enriched.filter((item) => item.match_reason === "matching");
   const related_extensions = enriched.filter((item) => item.match_reason === "related" && hasRelevantTerm(item, terms));
   const visibleItems = enriched.filter((item) => item.match_reason !== "related" || hasRelevantTerm(item, terms));
@@ -36,7 +37,7 @@ export function buildDiscoveryResponse(query: string, items: MarketplaceSearchRe
   for (const item of enriched) {
     const publisherMatches = item.publisher.toLocaleLowerCase() === needle
       || item.publisher_display_name.toLocaleLowerCase() === needle;
-    if (!publisherMatches) continue;
+    if (!publisherMatches || item.registry === "openvsx") continue;
     const key = `${item.registry || "vs-marketplace"}:${item.publisher.toLocaleLowerCase()}`;
     const current = publishers.get(key);
     publishers.set(key, {
@@ -47,7 +48,7 @@ export function buildDiscoveryResponse(query: string, items: MarketplaceSearchRe
       matched_extensions: (current?.matched_extensions || 0) + 1,
     });
   }
-  return { query: clean, normalized_query: normalized, exact_match, matching_extensions, related_extensions, matching_publishers: [...publishers.values()], results: visibleItems, source };
+  return { query: clean, normalized_query: normalized, exact_match, exact_matches, matching_extensions, related_extensions, matching_publishers: [...publishers.values()], results: visibleItems, source };
 }
 
 function compactSearchText(value: string): string {

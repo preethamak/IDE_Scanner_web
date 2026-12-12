@@ -1,14 +1,16 @@
 import { attachReportNotice, reportNotice } from "@/lib/admin/reportNotices";
 import { publicDb, serviceDb } from "@/lib/supabase";
-import { isConcreteVersion, listMarketplaceVersions, resolveMarketplaceExtension, searchMarketplace } from "@/lib/marketplace";
+import { isConcreteVersion, listMarketplaceVersions, resolveMarketplaceExtension, resolveMarketplaceSource, searchMarketplace, type MarketplaceRegistry } from "@/lib/marketplace";
 import { getPublicRegistryProduct, getPublicRegistrySnapshot } from "@/lib/publicRegistrySnapshot";
 import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct, getCloudflareRegistrySection } from "@/lib/cloudflareRegistry";
 import { unstable_cache } from "next/cache";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cloudflarePrivateAvailable, getCloudflareAuthorizedScanProduct, getCloudflareScanProduct, getCloudflareScanSummary } from "@/lib/cloudflareDeepScan";
+import { publishedReportCorrection } from "@/lib/publishedReportCorrections";
+import { mergeReleaseHistory } from "@/lib/marketplaceReleaseHistory";
 import { hasAccuracyGateAttestation } from "@/lib/publicationHealth";
 
-const cachedVersions=unstable_cache(async(id:string)=>listMarketplaceVersions(id),["registry-versions-v2"],{revalidate:21600,tags:["registry-versions"]});
+const cachedVersions = unstable_cache(async (id: string, registry?: MarketplaceRegistry) => listMarketplaceVersions(id, registry), ["registry-versions-v3"], { revalidate: 900, tags: ["registry-versions"] });
 const MAX_RENDERED_VERSION_HISTORY = 120;
 
 export type CatalogExtension = {
@@ -32,7 +34,7 @@ export type CatalogExtension = {
 };
 
 export type ScanDecision = "allow" | "review" | "block" | "incomplete";
-export type PublicSecurityFeedItem = { scan_id: string; extension_id: string; version: string; display_name: string; severity: string; decision: ScanDecision; public_outcome: string; decision_basis: string; evidence_confidence: string; scanned_at: string; coverage_percent: number; decision_reason: string };
+export type PublicSecurityFeedItem = { artifact_sha256?: string; scan_id: string; extension_id: string; version: string; display_name: string; severity: string; decision: ScanDecision; public_outcome: string; decision_basis: string; evidence_confidence: string; scanned_at: string; coverage_percent: number; decision_reason: string };
 export type PublicInventoryItem = PublicSecurityFeedItem & { publisher: string; publisher_verified: boolean; description: string; icon_url: string; risk_score: number; malware_score: number; artifact_sha256: string; provenance_tier: string; expected_profile_id: string; capability_assessment: Record<string, unknown>; scanner_build: string; ruleset_version: string; score_schema_version: string };
 export type PublicInventory = { availability?: "unavailable"; lastSuccessfulRefresh?: string | null; items: PublicInventoryItem[]; totals: { extensions: number; releases: number; complete: number; allowed: number; expected: number; investigate: number; review: number; blocked: number; lastScannedAt: string | null }; publication?: { accuracy_gate_corpus_id?: unknown; accuracy_gate_corpus_version?: unknown; accuracy_gate_sha256?: unknown } };
 export type PublicAnalysisHistory = { items: PublicInventoryItem[]; total: number; complete: number; pending: number };
@@ -42,12 +44,15 @@ const cachedPublicInventory=unstable_cache(async(limit:number,offset:number)=>fe
 const cachedPublicAnalysisHistory=unstable_cache(async(limit:number,offset:number)=>fetchPublicAnalysisHistory(limit,offset).catch(() => emptyAnalysisHistory()),["public-analysis-history-v1"],{revalidate:300,tags:["public-intel"]});
 const cachedCatalog=unstable_cache(async(query:string,limit:number)=>fetchCatalog(query,limit),["public-catalog-v1"],{revalidate:300,tags:["public-intel","catalog"]});
 const cachedRegistryExtension = unstable_cache(
-  async (id: string) => resolveMarketplaceExtension(id),
-  ["registry-extension-capabilities-v1"],
-  { revalidate: 3600, tags: ["registry-search"] },
+  async (id: string, registry: MarketplaceRegistry) => resolveMarketplaceSource(id, registry),
+  ["registry-extension-metadata-v2"],
+  { revalidate: 900, tags: ["registry-search"] },
 );
 
-export function getPublicSecurityFeed(limit = 6): Promise<PublicSecurityFeedItem[]> { return cachedSecurityFeed(limit); }
+export async function getPublicSecurityFeed(limit = 6): Promise<PublicSecurityFeedItem[]> {
+  const items = await cachedSecurityFeed(limit + 1);
+  return items.filter((item) => !publishedReportCorrection(item.scan_id)).slice(0, limit);
+}
 
 /** Current-policy reproducible scans only. Development and private work never enter this catalog. */
 let lastSuccessfulInventoryRefresh: string | null = null;
@@ -72,13 +77,20 @@ export function getPublicAnalysisHistory(limit = 24, offset = 0): Promise<Public
 export function listCatalog(query = "", limit = 50): Promise<CatalogExtension[]> { return cachedCatalog(query, limit); }
 
 async function fetchPublicSecurityFeed(limit = 6): Promise<PublicSecurityFeedItem[]> {
-  const mirror = async () => (await getPublicRegistrySnapshot())?.feed.slice(0, limit) || [];
+  const mirror = async () => {
+    const inventory = await getCloudflareRegistrySection<PublicInventory>("inventory");
+    if (hasAccuracyGateAttestation(inventory?.publication)) {
+      const feed = await getCloudflareRegistrySection<PublicSecurityFeedItem[]>("feed");
+      if (Array.isArray(feed)) return feed.slice(0, limit);
+    }
+    return (await getPublicRegistrySnapshot())?.feed.slice(0, limit) || [];
+  };
   const db = publicDb();
   if (!db) return mirror();
   try {
     const classification = await activePublicClassification(db);
     if (!classification || !classification.scanIds || classification.scanIds.length === 0) return mirror();
-    let request = db.from("scans").select("id,extension_id,version,severity,decision,public_outcome,decision_basis,evidence_confidence,scanned_at,coverage_percent,decision_reason").in("scan_purpose", ["public_intelligence", "benchmark"]).eq("score_schema_version", classification.scoreSchemaVersion).eq("analysis_status", "complete").eq("policy_version", classification.policyVersion).eq("ruleset_version", classification.rulesetVersion).eq("scanner_build", classification.scannerBuild).in("decision", ["review", "block"]).order("scanned_at", { ascending: false }).limit(80);
+    let request = db.from("scans").select("id,extension_id,version,artifact_sha256,severity,decision,public_outcome,decision_basis,evidence_confidence,scanned_at,coverage_percent,decision_reason").in("scan_purpose", ["public_intelligence", "benchmark"]).eq("score_schema_version", classification.scoreSchemaVersion).eq("analysis_status", "complete").eq("policy_version", classification.policyVersion).eq("ruleset_version", classification.rulesetVersion).eq("scanner_build", classification.scannerBuild).in("decision", ["review", "block"]).order("scanned_at", { ascending: false }).limit(80);
     request = classification.scanIds ? request.in("id", classification.scanIds) : request.is("superseded_at", null);
     const { data: scans, error: scanError } = await request;
     if (scanError) return mirror();
@@ -90,7 +102,7 @@ async function fetchPublicSecurityFeed(limit = 6): Promise<PublicSecurityFeedIte
     const { data: extensions, error: extensionError } = ids.length ? await db.from("extensions").select("id,display_name").in("id", ids) : { data: [] as Array<{ id: string; display_name: string }>, error: null };
     if (extensionError) return mirror();
     const names = new Map((extensions || []).map((item) => [String(item.id), String(item.display_name)]));
-    return rows.map((item) => ({ scan_id: String(item.id), extension_id: String(item.extension_id), version: String(item.version), display_name: names.get(String(item.extension_id)) || String(item.extension_id), severity: String(item.severity || "INFO"), decision: normalizeDecision(item.decision), public_outcome: String(item.public_outcome || legacyPublicOutcome(item)), decision_basis: String(item.decision_basis || "legacy_scanner_result"), evidence_confidence: String(item.evidence_confidence || "none"), scanned_at: String(item.scanned_at), coverage_percent: Number(item.coverage_percent || 0), decision_reason: String(item.decision_reason || "Open the exact artifact evidence.") }));
+    return rows.map((item) => ({ artifact_sha256: String(item.artifact_sha256 || ""), scan_id: String(item.id), extension_id: String(item.extension_id), version: String(item.version), display_name: names.get(String(item.extension_id)) || String(item.extension_id), severity: String(item.severity || "INFO"), decision: normalizeDecision(item.decision), public_outcome: String(item.public_outcome || legacyPublicOutcome(item)), decision_basis: String(item.decision_basis || "legacy_scanner_result"), evidence_confidence: String(item.evidence_confidence || "none"), scanned_at: String(item.scanned_at), coverage_percent: Number(item.coverage_percent || 0), decision_reason: String(item.decision_reason || "Open the exact artifact evidence.") }));
   } catch {
     return mirror();
   }
@@ -309,7 +321,7 @@ async function getExtensionProductWithoutNotice(id: string, client?: SupabaseCli
 async function registryProduct(id: string): Promise<{ extension: CatalogExtension; versions: Array<Record<string, unknown>>; scan: Record<string, unknown> | null } | null> {
   try {
     const item = await resolveMarketplaceExtension(id);
-    const versions = limitVersionHistory(await cachedVersions(item.extension_id));
+    const versions = limitVersionHistory(await cachedVersions(item.extension_id, item.registry));
     return { extension: { id: item.extension_id, name: item.extension_id.split(".").slice(1).join("."), display_name: item.display_name, publisher: item.publisher, description: item.short_description, registry: item.registry || "vs-marketplace", publisher_verified: item.publisher_verified, installs: item.install_count, rating: item.rating_average, icon_url: item.icon_url, repository_url: "", last_published_at: item.last_updated || null, catalog_rank: null, latest_version: item.version, latest_scan: null, scan_supported: item.scan_supported, scan_support_reason: item.scan_support_reason }, versions: versions.length ? versions : [{ extension_id: item.extension_id, version: item.version, registry: item.registry, published_at: item.last_updated, is_latest: true, scan_state: "not_scanned" }], scan: null };
   } catch {
     return null;
@@ -342,12 +354,12 @@ async function getVersionProductWithoutNotice(id: string, version: string, clien
   const cloudflareVersions = cloudflareProduct?.versions || (await getCloudflareRegistryCatalogExtension<Record<string, unknown>>(id) ? await cachedVersions(id).catch(() => []) : []);
   if (cloudflareVersions.length) {
     const versionRow = cloudflareVersions.find((item) => String(item.version || "") === version);
-    if (!versionRow) return null;
+    if (!versionRow) return liveVersionProduct(id, version, marketplaceRegistry(cloudflareProduct?.extension.registry));
     const scan = cloudflareProduct?.scans?.find((item) => String(item.version || "") === version);
     return { version: versionRow, scan: scan?.scan || null, findings: scan?.findings || [], files: scan?.files || [], dependencies: scan?.dependencies || [] };
   }
   const db = client || publicDb();
-  if (!db) return null;
+  if (!db) return liveVersionProduct(id, version);
   try {
     const storedId = await resolveStoredExtensionId(db, id);
     if (storedId) {
@@ -366,7 +378,7 @@ async function getVersionProductWithoutNotice(id: string, version: string, clien
   } catch {
     // Fall through to the read-only mirror.
   }
-  return mirroredVersionProduct(id, version);
+  return (await mirroredVersionProduct(id, version)) || liveVersionProduct(id, version);
 }
 
 export type VersionScanProductOptions = {
@@ -510,20 +522,35 @@ function normalizeCatalogRow(row: Record<string, unknown>): CatalogExtension {
   return { id: String(row.id), name: String(row.name), display_name: String(row.display_name), publisher: String(row.publisher), description: String(row.description || ""), registry: String(row.registry), publisher_verified: Boolean(row.publisher_verified), installs: Number(row.installs || 0), rating: Number(row.rating || 0), icon_url: String(row.icon_url || ""), repository_url: String(row.repository_url || ""), last_published_at: row.last_published_at ? String(row.last_published_at) : null, catalog_rank: row.catalog_rank == null ? null : Number(row.catalog_rank), latest_version: latest ? String(latest.version || "") : undefined, latest_scan: null, scan_supported: typeof row.scan_supported === "boolean" ? row.scan_supported : undefined, scan_support_reason: row.scan_support_reason ? String(row.scan_support_reason) : undefined };
 }
 
-async function withScanSupport(extension: CatalogExtension): Promise<CatalogExtension> {
-  if (typeof extension.scan_supported === "boolean") return extension;
+function marketplaceRegistry(value: string | undefined): MarketplaceRegistry {
+  return value === "openvsx" ? "openvsx" : "vs-marketplace";
+}
+
+async function liveVersionProduct(id: string, version: string, registry?: MarketplaceRegistry) {
+  if (!isConcreteVersion(version)) return null;
   try {
-    const item = await cachedRegistryExtension(extension.id);
-    return {
+    const versions = await cachedVersions(id, registry);
+    const release = versions.find((row) => row.version === version);
+    return release ? { version: release, scan: null, findings: [], files: [], dependencies: [] } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function withScanSupport(extension: CatalogExtension): Promise<CatalogExtension> {
+  try {
+    const item = await cachedRegistryExtension(extension.id, marketplaceRegistry(extension.registry));
+    if (item) return {
       ...extension,
-      scan_supported: item.scan_supported,
-      scan_support_reason: item.scan_support_reason,
+      icon_url: item.icon_url || extension.icon_url,
+      publisher_verified: item.publisher_verified,
+      scan_supported: item.scan_supported ?? extension.scan_supported,
+      scan_support_reason: item.scan_support_reason || extension.scan_support_reason,
     };
   } catch {
-    // A registry outage must not make a public profile disappear. The API
-    // still enforces the same capability gate when a scan is requested.
-    return extension;
+    // Retain profile metadata if the registry is unavailable.
   }
+  return extension;
 }
 
 function escapeFilter(value: string): string {
@@ -894,4 +921,15 @@ function numberOrNull(value: unknown): number | null {
 export async function getVersionProduct(...args: Parameters<typeof getVersionProductWithoutNotice>) { return attachReportNotice(await getVersionProductWithoutNotice(...args)); }
 export async function getVersionScanProduct(...args: Parameters<typeof getVersionScanProductWithoutNotice>) { return attachReportNotice(await getVersionScanProductWithoutNotice(...args)); }
 
-export async function getExtensionProduct(...args: Parameters<typeof getExtensionProductWithoutNotice>) { const product=await getExtensionProductWithoutNotice(...args); return await attachReportNotice(product) as typeof product; }
+export async function getExtensionProduct(...args: Parameters<typeof getExtensionProductWithoutNotice>) {
+  const product = await getExtensionProductWithoutNotice(...args);
+  if (!product) return null;
+  const registry = marketplaceRegistry(product.extension.registry);
+  const live = await cachedVersions(product.extension.id, registry).catch(() => []);
+  const versions = limitVersionHistory(mergeReleaseHistory(registry, live, product.versions));
+  const latest = versions.find((row) => row.is_latest);
+  const version = String(latest?.version || product.extension.latest_version || "");
+  const scan = product.scan && String(product.scan.version || "") === version ? product.scan : null;
+  const result = { extension: { ...product.extension, latest_version: version, latest_scan: scan }, versions, scan };
+  return await attachReportNotice(result) as typeof result;
+}

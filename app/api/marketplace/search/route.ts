@@ -1,22 +1,44 @@
-import { NextResponse } from "next/server";
-import { searchMarketplace } from "@/lib/marketplace";
-import { buildDiscoveryResponse } from "@/lib/discovery";
 import { unstable_cache } from "next/cache";
+import { NextResponse } from "next/server";
+import { buildDiscoveryResponse } from "@/lib/discovery";
+import { discoverMarketplace, type MarketplaceRegistry } from "@/lib/marketplace";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-const cachedSearch=unstable_cache(async(query:string)=>searchMarketplace(query),["registry-search-v4"],{revalidate:3600,tags:["registry-search"]});
 
-export async function GET(request: Request) {
-  const query = new URL(request.url).searchParams.get("q")?.trim() || "";
-  if (!query) return NextResponse.json(buildDiscoveryResponse("", []));
-  try {
-    const results=await Promise.race([cachedSearch(query),new Promise<never>((_,reject)=>setTimeout(()=>reject(new Error("Extension registries are responding slowly. Try the exact publisher.extension identifier.")),8000))]);
-    return NextResponse.json(buildDiscoveryResponse(query, results, "registry-cache"), {
-      headers: { "Cache-Control": "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400" },
-    });
-  } catch {
-    return NextResponse.json({ error: "Registry search is temporarily unavailable. Retry with an exact publisher.extension identifier; this does not mean the extension was not found.", code: "registry_unavailable", results: [] }, { status: 502 });
+const cachedSearch = unstable_cache(async (query: string, registry?: MarketplaceRegistry) => {
+  const result = await discoverMarketplace(query, 50, registry);
+  // Leave partial failures out of the shared search cache.
+  if (result.unavailable.length) throw new PartialDiscovery(result);
+  return result;
+}, ["registry-search-v5"], { revalidate: 900, tags: ["registry-search"] });
+
+class PartialDiscovery extends Error {
+  constructor(readonly result: Awaited<ReturnType<typeof discoverMarketplace>>) {
+    super("A marketplace did not respond.");
   }
 }
 
+export async function GET(request: Request) {
+  const params = new URL(request.url).searchParams;
+  const query = params.get("q")?.trim() || "";
+  const registry = params.get("registry") || undefined;
+  if (query.length > 300 || (registry !== undefined && registry !== "vs-marketplace" && registry !== "openvsx")) {
+    return NextResponse.json({ error: "Use a shorter query and a supported marketplace." }, { status: 400 });
+  }
+  if (!query) return NextResponse.json(buildDiscoveryResponse("", []));
+  try {
+    const { items } = await cachedSearch(query, registry);
+    return NextResponse.json(buildDiscoveryResponse(query, items, "registry-cache"), {
+      headers: { "Cache-Control": "public, max-age=60, s-maxage=900, stale-while-revalidate=900" },
+    });
+  } catch (error) {
+    if (error instanceof PartialDiscovery) {
+      return NextResponse.json({
+        ...buildDiscoveryResponse(query, error.result.items),
+        unavailable_registries: error.result.unavailable,
+      }, { headers: { "Cache-Control": "no-store" } });
+    }
+    return NextResponse.json({ error: "Registry search is temporarily unavailable. Please retry.", code: "registry_unavailable", results: [] }, { status: 502 });
+  }
+}

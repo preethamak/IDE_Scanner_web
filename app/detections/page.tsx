@@ -23,16 +23,15 @@ export default async function DetectionsPage() {
       <section className={styles.hero}>
         <div>
           <span className={styles.eyebrow}>
-            <Radar /> Live detections · updated continuously
+            <Radar /> Published detections
           </span>
           <h1>
-            Recently flagged
-            <em> before anyone installed them.</em>
+            Extension releases
+            <em> flagged for review.</em>
           </h1>
           <p>
-            Every row is an exact marketplace release — extension ID, version,
-            and SHA-256 — that Deep Scan flagged for review or blocked. Open any
-            detection to inspect the full evidence, not a score.
+            Open a report to see the evidence behind a GuardRails review or block
+            decision and the hash of the package that was scanned.
           </p>
         </div>
         <aside className={styles.liveCard}>
@@ -67,7 +66,9 @@ export default async function DetectionsPage() {
         <header className={styles.feedHeader}>
           <div>
             <span>Detection log</span>
-            <h2>Open the context behind every flag.</h2>
+            <h2>Published reports</h2>
+            <a href="/detections/feed.xml">Subscribe via RSS</a>
+            <a href="mailto:security@abscissa.dev?subject=Suspicious%20extension%20report">Report a suspicious extension</a>
           </div>
         </header>
         {detections.length ? (
