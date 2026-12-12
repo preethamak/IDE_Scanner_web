@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { FileSearch, GitCompareArrows, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, FileSearch, GitCompareArrows, ShieldCheck } from "lucide-react";
 import ExtensionIcon from "@/app/ExtensionIcon";
 import ExtensionSearch from "@/app/ExtensionSearch";
 import { getPublicInventory, type PublicInventoryItem } from "@/lib/productData";
@@ -38,13 +38,12 @@ export default async function AuthorityLanding() {
         <div className={styles.heroLayout}>
           <div className={styles.heroCopy}>
             <span className={styles.heroKicker}>GuardRails by Abscissa</span>
-            <h1 id="landing-heading">Review VS Code extensions before they run.</h1>
+            <h1 id="landing-heading">Review VS Code extensions <em>before they run.</em></h1>
             <p className={styles.heroLead}>
-              Inspect the exact package before installing it. Record your team’s decision and compare the next update against the version you reviewed.
+              See what a release can access. Compare it with the version you approved.
             </p>
             <div className={styles.heroSearch}>
               <ExtensionSearch submitLabel="Find extension" placeholder="Extension name or Marketplace URL" />
-              <p className={styles.trialHint}>Public reports and five Deep Scans every 30 days without an account.</p>
               <div className={styles.searchExamples} aria-label="Example extension searches">
                 <span>Try</span>
                 {["GitHub Copilot", "Cline", "ESLint"].map((name) => (
@@ -54,15 +53,28 @@ export default async function AuthorityLanding() {
             </div>
             <div className={styles.heroLinks}>
               <Link className={styles.heroTextLink} href="/compare">Compare releases</Link>
-              <Link className={styles.heroTextLink} href="#how">See the team review workflow</Link>
+              <Link className={styles.heroTextLink} href="#how">Team workflow</Link>
             </div>
           </div>
           <aside className={styles.reportExample} aria-label="Public extension report">
             <div className={styles.reportTop}>
               <FileSearch size={17} aria-hidden="true" />
               Public scan evidence
+              {review && <span>v{review.version}</span>}
             </div>
             {review ? <>
+              <div className={styles.artifact} aria-hidden="true">
+                <svg viewBox="0 0 430 86" fill="none" aria-hidden="true">
+                  <path d="M0 40H108l38-19h68m-214 35h112l37-19h60M430 32H318l-39 20h-66m217-4H323l-39 20h-62" stroke="currentColor" opacity=".28"/>
+                  {[0, 1, 2].map((layer) => (
+                    <g key={layer} transform={`translate(215 ${59 - 16 * layer})`}>
+                      <path d="M-56 0 0-24 56 0 0 24Z" stroke="currentColor" fill={layer === 2 ? "#a2f5d6" : "#143c3b"} />
+                      <path d="M-28-12 28 12M-28 12 28-12" stroke="#15846e" />
+                    </g>
+                  ))}
+                  <path d="M0 40h108l38-19h26M430 48H323l-39 20h-31" stroke="currentColor" strokeDasharray="3 8" />
+                </svg>
+              </div>
               <div className={styles.reportIdentity}>
                 <ExtensionIcon iconUrl={review.icon_url} publisher={review.publisher} name={review.display_name} />
                 <div>
@@ -78,6 +90,7 @@ export default async function AuthorityLanding() {
               </div>
               <div className={styles.reportMeta}>
                 <span>Analysis coverage <strong>{review.coverage_percent}%</strong></span>
+                <meter min="0" max="100" value={review.coverage_percent} aria-label="Analysis coverage" />
                 <details>
                   <summary>Artifact details</summary>
                   <p>Package SHA-256</p>
@@ -85,8 +98,12 @@ export default async function AuthorityLanding() {
                 </details>
               </div>
               <div className={styles.reportAction}>
-                <Link href={reviewHref}>Read the release report</Link>
-                <span>Scan result for this package version</span>
+                <Link href={reviewHref}>Read the release report <ArrowUpRight size={16} aria-hidden="true" /></Link>
+                <svg className={styles.print} viewBox="0 0 128 24" aria-hidden="true">
+                  {Array.from(review.artifact_sha256, (digit, i) => (
+                    <rect key={i} x={2 * i} y={15 - parseInt(digit, 16)} width="1" height={9 + parseInt(digit, 16)} />
+                  ))}
+                </svg>
               </div>
             </> : <>
               <div className={styles.reportFinding}>
@@ -99,27 +116,15 @@ export default async function AuthorityLanding() {
         </div>
       </section>
 
-      <section className={styles.demoSection} id="how" aria-labelledby="demo-heading">
-        <div className={styles.demoIntro}>
-          <span className={styles.sectionKicker}>Team workspace</span>
-          <h2 id="demo-heading">An approved extension has a new release.</h2>
-          <p>Compare the new release with the version you approved. Assign a reviewer and keep the decision next to the evidence.</p>
-          <div className={styles.links}>
-            <Link href="/workspace">Open the team workspace</Link>
-            <Link href="/demos">Watch the product demo</Link>
-          </div>
-        </div>
-        <ReleaseReviewFilm />
-      </section>
+      <TrustProof />
 
       <section className={styles.liveEvidence} aria-labelledby="live-evidence-heading">
         <header className={styles.sectionHeader}>
           <div>
             <span className={styles.sectionKicker}>Public registry</span>
-            <h2 id="live-evidence-heading">Start with a real release.</h2>
+            <h2 id="live-evidence-heading">Public release reports.</h2>
           </div>
           <div>
-            <p>Check what a release can access, which checks ran, and where the evidence is incomplete.</p>
             <div className={styles.links}>
               <Link href="/registry">Browse the extension registry</Link>
               <Link href="/vscode-extension-security">How the extension scanner works</Link>
@@ -131,34 +136,43 @@ export default async function AuthorityLanding() {
         </div>
       </section>
 
+      <section className={styles.demoSection} id="how" aria-labelledby="demo-heading">
+        <div className={styles.demoIntro}>
+          <span className={styles.sectionKicker}>Team workspace</span>
+          <h2 id="demo-heading">What changed since approval?</h2>
+          <p>Assign a reviewer and save the reason for each decision.</p>
+          <div className={styles.links}>
+            <Link href="/workspace">Open the team workspace</Link>
+            <Link href="/demos">Watch the product demo</Link>
+          </div>
+        </div>
+        <ReleaseReviewFilm />
+      </section>
+
       <section className={styles.positioning} aria-labelledby="positioning-heading">
         <header className={styles.sectionHeader}>
-          <div><h2 id="positioning-heading">From a report to a team decision.</h2></div>
-          <p>Keep the version, reviewer, and reason for approval together so the next update has a baseline.</p>
+          <div><h2 id="positioning-heading">Tools for your team.</h2></div>
+
         </header>
         <div className={styles.positioningGrid}>
           <article>
             <FileSearch aria-hidden="true" />
             <h3>Check what it can access</h3>
-            <p>Review file access, commands, and network activity for the version you plan to use.</p>
             <Link href={reviewHref}>{review ? "Open a public report" : "Find a public report"}</Link>
           </article>
           <article>
             <ShieldCheck aria-hidden="true" />
             <h3>Save the team’s decision</h3>
-            <p>Record an approval, block, or exception with the reviewer and their reason.</p>
             <Link href="/workspace">Open the team workspace</Link>
           </article>
           <article>
             <GitCompareArrows aria-hidden="true" />
             <h3>Review the next update</h3>
-            <p>Track new versions and compare their evidence with the one your team reviewed.</p>
             <Link href="/monitor">Explore release monitoring</Link>
           </article>
         </div>
         <div className={styles.positioningRead}>
           <strong>What the scan covers</strong>
-          <p>Each report records the checks performed on that package and shows any gaps in coverage.</p>
           <Link href="/research">Inspect the methodology</Link>
         </div>
         <nav className={styles.integrationLinks} aria-label="Connect extension reports to your tools">
@@ -171,18 +185,12 @@ export default async function AuthorityLanding() {
       <section className={styles.researchLink} aria-labelledby="research-heading">
         <div>
           <span className={styles.sectionKicker}>Case study</span>
-          <h2 id="research-heading">How GuardRails investigated Solidity Pro.</h2>
+          <h2 id="research-heading">Inside the Solidity Pro investigation.</h2>
         </div>
-        <Link href="/research/solidity-pro">Read the investigation</Link>
+        <Link href="/research/solidity-pro">Read the case study</Link>
       </section>
 
-      <TrustProof />
       <IdeCompatibility />
-
-      <section className={styles.close} aria-labelledby="close-heading">
-        <h2 id="close-heading">Start with an extension your team uses.</h2>
-        <Link href="/registry">Check an extension</Link>
-      </section>
     </main>
   );
 }
