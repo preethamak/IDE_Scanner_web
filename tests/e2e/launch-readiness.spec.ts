@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const publicRoutes = [
-  ["/", /Review VS Code extensions before they run/i],
+  ["/", /See what changed before it runs/i],
   ["/registry", /Know what runs\s+in your editor/i],
   ["/benchmark", /A benchmark that shows what it cannot prove/i],
 ] as const;
@@ -76,4 +76,18 @@ test("homepage search metadata and public evidence are available without JavaScr
   } finally {
     await context.close();
   }
+});
+
+test("the homepage report and comparison point to the same published scan", async ({ page }) => {
+  await page.goto("/");
+  const reportPanel = page.getByRole("complementary", { name: "Public extension report" });
+  const report = await reportPanel.getByRole("link", { name: "Read the release report" }).getAttribute("href");
+  expect(report).toMatch(/^\/extensions\/[^/]+\/versions\/[^/]+\/scans\/[^/]+$/);
+  const [, , id, , version, , scanId] = report!.split("/");
+  const compare = await reportPanel.getByRole("link", { name: "Compare this release" }).getAttribute("href");
+  const params = new URL(compare!, "https://example.test").searchParams;
+  expect(params.get("extension")).toBe(decodeURIComponent(id));
+  expect(params.get("to")).toBe(decodeURIComponent(version));
+  expect(params.get("toScanId")).toBe(decodeURIComponent(scanId));
+  await expect(page.getByRole("img", { name: /Two packages with separated inspection layers/ })).toBeVisible();
 });
