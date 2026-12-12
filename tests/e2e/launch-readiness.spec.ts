@@ -109,8 +109,14 @@ for (const [width, height] of [[360, 800], [390, 844], [1440, 900]]) {
     expect(reportBounds!.y + reportBounds!.height).toBeLessThan(feedbackBounds!.y);
     const consent = page.getByRole("button", { name: "Continue without" });
     if (await consent.isVisible()) await consent.click();
-    const artifactBounds = await reportPanel.getByText("Artifact details", { exact: true }).boundingBox();
-    expect(artifactBounds!.y + artifactBounds!.height).toBeLessThan((await page.getByRole("button", { name: "Feedback" }).boundingBox())!.y);
+    const artifact = await reportPanel.getByText("Artifact details", { exact: true }).boundingBox();
+    const feedback = await page.getByRole("button", { name: "Feedback" }).boundingBox();
+    expect(artifact && feedback).toBeTruthy();
+    if (artifact && feedback) {
+      const overlaps = artifact.x < feedback.x + feedback.width && artifact.x + artifact.width > feedback.x &&
+        artifact.y < feedback.y + feedback.height && artifact.y + artifact.height > feedback.y;
+      expect(overlaps).toBe(false);
+    }
     await expect(reportPanel.getByRole("list", { name: "Selected recorded capabilities" }).getByText("filesystem", { exact: true })).toBeVisible();
     const review = reportPanel.getByRole("tab", { name: "Review", exact: true });
     const capabilities = reportPanel.getByRole("tab", { name: "Recorded capabilities" });

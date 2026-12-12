@@ -391,3 +391,7 @@
   .heroSearch { grid-row: 4; margin-top: 0; }
   .heroLinks { grid-row: 7; margin-top: 3px; }
 }
+
+@media (max-width: 380px) {
+  .heroCopy h1 { font-size: 2.27rem; }
+}
