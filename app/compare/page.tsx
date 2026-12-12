@@ -53,20 +53,32 @@ type CompletedComparison = {
 
 export default function ComparePage() {
   return (
-    <Suspense fallback={<CompareLoadingState />}>
-      <CompareWorkspace />
-    </Suspense>
+    <main className="comparePage productComparePage">
+      <header className="compareHero productCompareHero">
+        <div>
+          <span className="productEyebrow"><GitCompareArrows /> Release comparison</span>
+          <h1>What changed in this extension update?</h1>
+          <p>Compare the package you have with the version you are considering. Inspect changed files, dependencies, findings, and capabilities before recording a team decision.</p>
+        </div>
+        <aside className="compareHeroNote">
+          <span>GuardRails method</span>
+          <strong>Review what changed</strong>
+          <p>Findings and capabilities are only attributed when both releases have completed evidence from the same scanner baseline.</p>
+        </aside>
+      </header>
+      <Suspense fallback={<CompareLoadingState />}>
+        <CompareWorkspace />
+      </Suspense>
+    </main>
   );
 }
 
 function CompareLoadingState() {
   return (
-    <main className="comparePage productComparePage" aria-busy="true">
-      <section className="compareWorkspace compareLoadingState">
-        <LoaderCircle className="spin" aria-label="Loading release comparison" />
-        <strong>Loading the release comparison workspace…</strong>
-      </section>
-    </main>
+    <section className="compareWorkspace compareLoadingState" aria-busy="true">
+      <LoaderCircle className="spin" aria-label="Loading release comparison" />
+      <strong>Loading the release comparison workspace…</strong>
+    </section>
   );
 }
 
@@ -188,20 +200,7 @@ function CompareWorkspace() {
   const name = product?.extension?.display_name || extensionId || "your extension";
 
   return (
-    <main className="comparePage productComparePage">
-      <header className="compareHero productCompareHero">
-        <div>
-          <span className="productEyebrow"><GitCompareArrows /> Release comparison</span>
-          <h1>What changed in this extension update?</h1>
-          <p>Compare the package you have with the version you are considering. Inspect changed files, dependencies, findings, and capabilities before recording a team decision.</p>
-        </div>
-        <aside className="compareHeroNote">
-          <span>GuardRails method</span>
-          <strong>Review what changed</strong>
-          <p>Findings and capabilities are only attributed when both releases have completed evidence from the same scanner baseline.</p>
-        </aside>
-      </header>
-
+    <>
       <section className="compareWorkspace" aria-labelledby="compare-workspace-title">
         <div className="compareWorkspaceHeader">
           <div>
@@ -249,7 +248,7 @@ function CompareWorkspace() {
 
       {error ? <p className="compareError" role="alert"><AlertTriangle /> {error}</p> : null}
       {result ? <ComparisonResult extensionId={result.extensionId} name={result.name} baseline={result.baseline} current={result.current} result={result.evidence} /> : null}
-    </main>
+    </>
   );
 }
 
