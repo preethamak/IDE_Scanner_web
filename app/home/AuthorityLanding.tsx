@@ -31,9 +31,8 @@ export default async function AuthorityLanding() {
   const inventory = await getPublicInventory(8);
   const review = selectPublicReview(inventory.items);
   const reviewHref = review ? publicReviewHref(review) : "/registry";
-  const compareHref = review
-    ? `/compare?${new URLSearchParams({ extension: review.extension_id, to: review.version, toScanId: review.scan_id })}`
-    : "/compare";
+  const scanTime = review?.scanned_at ? Date.parse(review.scanned_at) : NaN;
+  const scanDate = Number.isFinite(scanTime) ? new Date(scanTime) : null;
 
   return (
     <main className={styles.page}>
@@ -43,11 +42,11 @@ export default async function AuthorityLanding() {
             <span className={styles.heroKicker}>VS Code extension security</span>
             <h1 id="landing-heading">See what changed <em>before it runs.</em></h1>
             <p className={styles.heroLead}>
-              Inspect a VS Code extension before installing it. Compare exact releases and see what changed since the version your team reviewed.
+              Find a VS Code extension, read the evidence for its exact release, and decide what your team can run.
             </p>
             <div className={styles.heroSearch}>
               <ExtensionSearch submitLabel="Find extension" placeholder="Extension name or Marketplace URL" />
-              <p className={styles.trialHint}>Public reports and five Deep Scans every 30 days without an account.</p>
+              <p className={styles.trialHint}>Read public reports without an account.</p>
               <div className={styles.searchExamples} aria-label="Example extension searches">
                 <span>Try</span>
                 {["GitHub Copilot", "Cline", "ESLint"].map((name) => (
@@ -56,7 +55,7 @@ export default async function AuthorityLanding() {
               </div>
             </div>
             <div className={styles.heroLinks}>
-              <Link className={styles.heroTextLink} href={compareHref}>Compare releases</Link>
+              <Link className={styles.heroTextLink} href="/compare">Compare two releases</Link>
               <Link className={styles.heroTextLink} href="#how">See the team review workflow</Link>
             </div>
           </div>
@@ -68,7 +67,7 @@ export default async function AuthorityLanding() {
                   src="/brand/package-comparison.webp"
                   width={1200}
                   height={840}
-                  alt="Two packages with separated inspection layers. An amber layer marks a change in the updated package."
+                  alt="Illustration of two layered extension packages"
                   unoptimized
                   loading="eager"
                   fetchPriority="high"
@@ -76,8 +75,15 @@ export default async function AuthorityLanding() {
               </picture>
             </div>
             <figcaption className={styles.packageCaption}>
-              <span><b>Reviewed package</b><small>Baseline</small></span>
-              <span><b><i /> Updated package</b><small>Illustration of a capability change</small></span>
+              <div className={styles.packageCase}>
+                <strong>Nx Console</strong>
+                <small>Historical case study · <time dateTime="2026-09">September 2026</time></small>
+              </div>
+              <span><b>18.94.0</b><small>Separate control</small></span>
+              <span><b><i aria-hidden="true" /> 18.95.0</b><small>Blocked · independently verified advisory match</small></span>
+              <div className={styles.packageCaseAction}>
+                <Link className={styles.heroTextLink} href="/research/nx-console-18-95-0">Read the Nx Console case study</Link>
+              </div>
             </figcaption>
           </figure>
         </div>
@@ -96,7 +102,12 @@ export default async function AuthorityLanding() {
           <aside className={styles.reportExample} aria-label="Public extension report">
             <div className={styles.reportTop}>
               <FileSearch size={17} aria-hidden="true" />
-              Public scan evidence
+              <span>Published scan</span>
+              {review && <span className={styles.reportScanned}>
+                {scanDate
+                  ? <>Scanned <time dateTime={scanDate.toISOString()}>{scanDate.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}</time></>
+                  : "Scan date unavailable"}
+              </span>}
             </div>
             {review ? <>
               <div className={styles.reportIdentity}>
@@ -122,7 +133,6 @@ export default async function AuthorityLanding() {
               </div>
               <div className={styles.reportAction}>
                 <Link href={reviewHref}>Read the release report</Link>
-                <Link href={compareHref}>Compare this release</Link>
               </div>
             </> : <>
               <div className={styles.reportFinding}>
