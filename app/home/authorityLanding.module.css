@@ -50,11 +50,11 @@
 .heroKicker::before { content: ""; width: 26px; height: 2px; background: currentColor; }
 .heroCopy h1 {
   margin-top: 19px;
-  font-size: clamp(2.8rem, 5.25vw, 4.8rem);
+  font-size: clamp(2.8rem, 5vw, 4.5rem);
   font-weight: 620;
   line-height: .99;
   letter-spacing: -.056em;
-  text-wrap: balance;
+  text-wrap: wrap;
 }
 .heroCopy h1 em { display: block; font-style: normal; color: var(--home-blue); }
 .page .heroLead { max-width: 445px; margin-top: 20px; color: var(--home-muted); font-size: 1.1rem; line-height: 1.48; }
@@ -152,7 +152,7 @@
 .trust a span { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; color: var(--home-muted); font-size: .93rem; font-weight: 500; }
 .trust a:hover, .trust svg { color: var(--home-blue); }
 .trust footer { display: flex; flex-wrap: wrap; gap: 8px 20px; border-top: 1px solid var(--home-line); padding: 13px 0; color: var(--home-muted); font: 400 .8rem/1.4 var(--mono); }
-.trust footer > :first-child { margin-right: auto; }
+.trust footer > :first-child { margin-right: 16px; }
 .trust footer a { color: var(--home-blue); }
 @media (max-width: 850px) {
   .trust > div { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -165,8 +165,7 @@
 .demoSection,
 .liveEvidence,
 .positioning,
-.researchLink,
-.close {
+.researchLink {
   padding-inline: var(--home-gutter);
 }
 
@@ -182,8 +181,7 @@
 }
 
 .demoIntro h2,
-.sectionHeader h2,
-.close h2 {
+.sectionHeader h2 {
   font-size: clamp(2rem, 3.3vw, 3.2rem);
   font-weight: 690;
   line-height: .99;
@@ -272,31 +270,10 @@
 .researchLink h2 { margin-top: 5px; font-size: clamp(1.5rem, 2.7vw, 2.3rem); }
 .researchLink a { color: #fff; font-weight: 650; text-decoration: underline; text-underline-offset: 4px; }
 .page .researchLink a:focus-visible { outline-color: #aac7ff; }
-
-.close {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 23px 50px;
-  align-items: center;
-  border-top: 1px solid var(--home-line);
-  background: var(--product-blue-soft);
-  padding-block: clamp(53px, 7vw, 90px);
-}
-.close h2 { max-width: 800px; }
-.close a {
-  border: 1px solid var(--home-blue);
-  border-radius: 5px;
-  background: var(--home-blue);
-  padding: 13px 18px;
-  color: #fff;
-  font-size: .875rem;
-  font-weight: 650;
-}
-.close a:hover { border-color: #064639; background: #064639; }
-
 @media (max-width: 980px) {
-  .heroLayout { gap: 37px; }
+  .heroLayout { gap: 26px; }
+  .heroSearch :global(.extensionSearch form) { grid-template-columns: 20px minmax(0,1fr) !important; }
+  .heroSearch :global(.extensionSearch form .button) { grid-column: 1 / -1; }
   .heroCopy h1 { font-size: clamp(2.9rem, 6vw, 4rem); }
   .demoSection { grid-template-columns: 1fr; }
 }
@@ -332,14 +309,14 @@
 
 .proof header { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; }
 .proof header span { font-size: 22px; font-weight: 800; letter-spacing: -.03em; }
-.proof header small { color: var(--ledger-muted); font: 800 10px var(--font-mono); letter-spacing: .09em; text-transform: uppercase; }
+.proof header small { color: var(--ledger-muted); font: 700 12px var(--font-mono); letter-spacing: .09em; text-transform: uppercase; }
 .proof > div { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--ledger-line); border-bottom: 1px solid var(--ledger-line); }
 .proof article { display: grid; grid-template-columns: 20px 1fr; grid-template-rows: auto auto; gap: 4px 11px; align-content: center; min-height: 112px; border-right: 1px solid var(--ledger-line); padding: 16px 18px; }
 .proof article:last-child { border-right: 0; }
 .proof article svg { grid-row: 1 / 3; width: 19px; color: var(--ledger-signal); }
 .proof article strong { font-size: 28px; letter-spacing: -.04em; }
-.proof article span { color: var(--ledger-muted); font-size: 11.5px; }
-.proofSources { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; color: var(--ledger-muted); font-size: 11px; }
+.proof article span { color: var(--ledger-muted); font-size: 12px; }
+.proofSources { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; color: var(--ledger-muted); font-size: 12px; }
 .proofSources a { color: var(--ledger-ink); text-decoration: underline; text-underline-offset: 3px; }
 
 .faq {
