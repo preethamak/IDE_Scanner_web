@@ -130,6 +130,11 @@
     right: 16px;
     bottom: 168px;
   }
+
+  /* Once consent is resolved, keep Feedback out of the home review workbench. */
+  body:has([data-home-workbench]):not(:has([aria-label="Analytics cookie consent"])) .feedbackLauncher {
+    bottom: 16px;
+  }
 }
 
 @media (min-width: 761px) and (max-width: 980px) {

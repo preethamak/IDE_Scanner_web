@@ -1,7 +1,6 @@
 import Link from "next/link";
 import Image from "next/image";
 import { FileSearch, GitCompareArrows, ShieldCheck } from "lucide-react";
-import ExtensionIcon from "@/app/ExtensionIcon";
 import ExtensionSearch from "@/app/ExtensionSearch";
 import { getPublicInventory, type PublicInventoryItem } from "@/lib/productData";
 import { decisionLabel } from "@/lib/dossierPresentation";
@@ -9,6 +8,7 @@ import styles from "./authorityLanding.module.css";
 import IdeCompatibility from "./IdeCompatibility";
 import ReleaseReviewFilm from "./ReleaseReviewFilm";
 import TrustProof from "./TrustProof";
+import PublishedReviewWorkbench from "./PublishedReviewWorkbench";
 
 // A preview must link to a completed scan of the exact displayed package.
 export function selectPublicReview(items: PublicInventoryItem[]) {
@@ -27,6 +27,19 @@ export function publicReviewHref(item: PublicInventoryItem) {
   return `/extensions/${encodeURIComponent(item.extension_id)}/versions/${encodeURIComponent(item.version)}/scans/${encodeURIComponent(item.scan_id)}`;
 }
 
+export function recordedCapabilityLabels(assessment: Record<string, unknown> | null | undefined) {
+  const values = assessment?.observed;
+  if (!Array.isArray(values)) return [];
+  return [...new Set(values.filter((value): value is string => typeof value === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(value)))]
+    .map((value) => value.replaceAll("_", " "));
+}
+
+function completedSandbox(assessment: Record<string, unknown> | null | undefined) {
+  const verification = assessment?.behavioral_verification;
+  return typeof verification === "object" && verification !== null &&
+    "status" in verification && verification.status === "complete";
+}
+
 export default async function AuthorityLanding() {
   const inventory = await getPublicInventory(8);
   const review = selectPublicReview(inventory.items);
@@ -42,10 +55,12 @@ export default async function AuthorityLanding() {
             <span className={styles.heroKicker}>VS Code extension security</span>
             <h1 id="landing-heading">See what changed <em>before it runs.</em></h1>
             <p className={styles.heroLead}>
-              Find a VS Code extension, read the evidence for its exact release, and decide what your team can run.
+              Inspect a VS Code extension before your team installs or updates it.
             </p>
             <div className={styles.heroSearch}>
               <ExtensionSearch submitLabel="Find extension" placeholder="Extension name or Marketplace URL" />
+            </div>
+            <div className={styles.heroExtras}>
               <p className={styles.trialHint}>Read public reports without an account.</p>
               <div className={styles.searchExamples} aria-label="Example extension searches">
                 <span>Try</span>
@@ -59,6 +74,34 @@ export default async function AuthorityLanding() {
               <Link className={styles.heroTextLink} href="#how">See the team review workflow</Link>
             </div>
           </div>
+          <div className={styles.heroWorkbench}>
+            <PublishedReviewWorkbench record={review ? {
+              identity: review.extension_id + "@" + review.version,
+              scanDate: scanDate?.toISOString() ?? null,
+              scanDateLabel: scanDate?.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" }) ?? null,
+              outcome: review.decision === "review" ? "Needs review" : decisionLabel(review.decision),
+              decision: review.decision,
+              reason: review.decision_reason?.trim() ?? "",
+              coverage: review.coverage_percent,
+              capabilities: recordedCapabilityLabels(review.capability_assessment),
+              completedSandbox: completedSandbox(review.capability_assessment),
+              artifactHash: review.artifact_sha256,
+              href: reviewHref,
+            } : null} />
+          </div>
+        </div>
+      </section>
+
+      <section className={styles.evidenceIntro} aria-labelledby="evidence-heading">
+        <div className={styles.demoIntro}>
+          <span className={styles.sectionKicker}>From the research archive</span>
+          <h2 id="evidence-heading">Investigating an extension update</h2>
+          <p>The Nx Console case is historical research, separate from the published scan shown above.</p>
+          <div className={styles.links}>
+            <Link href="/registry">Browse the extension registry</Link>
+            <Link href="/vscode-extension-security">How the extension scanner works</Link>
+          </div>
+        </div>
           <figure className={styles.packageFigure}>
             <div className={styles.packageVisual}>
               <picture>
@@ -69,8 +112,7 @@ export default async function AuthorityLanding() {
                   height={840}
                   alt="Illustration of two layered extension packages"
                   unoptimized
-                  loading="eager"
-                  fetchPriority="high"
+                  loading="lazy"
                 />
               </picture>
             </div>
@@ -86,62 +128,6 @@ export default async function AuthorityLanding() {
               </div>
             </figcaption>
           </figure>
-        </div>
-      </section>
-
-      <section className={styles.evidenceIntro} aria-labelledby="evidence-heading">
-        <div className={styles.demoIntro}>
-          <span className={styles.sectionKicker}>Published evidence</span>
-          <h2 id="evidence-heading">Inspect the release, then decide.</h2>
-          <p>A real GuardRails report shows what was inspected and what needs a closer look. Its findings stay attached to the version and package hash.</p>
-          <div className={styles.links}>
-            <Link href="/registry">Browse the extension registry</Link>
-            <Link href="/vscode-extension-security">How the extension scanner works</Link>
-          </div>
-        </div>
-          <aside className={styles.reportExample} aria-label="Public extension report">
-            <div className={styles.reportTop}>
-              <FileSearch size={17} aria-hidden="true" />
-              <span>Published scan</span>
-              {review && <span className={styles.reportScanned}>
-                {scanDate
-                  ? <>Scanned <time dateTime={scanDate.toISOString()}>{scanDate.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}</time></>
-                  : "Scan date unavailable"}
-              </span>}
-            </div>
-            {review ? <>
-              <div className={styles.reportIdentity}>
-                <ExtensionIcon iconUrl={review.icon_url} publisher={review.publisher} name={review.display_name} />
-                <div>
-                  <h2>{review.display_name}</h2>
-                  <code>{review.extension_id}@{review.version}</code>
-                </div>
-              </div>
-              <div className={styles.reportFinding}>
-                <strong className={styles.outcome} data-decision={review.decision}>
-                  {review.decision === "review" ? "Needs review" : decisionLabel(review.decision)}
-                </strong>
-                <p>{review.decision_reason?.trim() || "Open this release’s report to see the evidence behind the result."}</p>
-              </div>
-              <div className={styles.reportMeta}>
-                <span>Analysis coverage <strong>{review.coverage_percent}%</strong></span>
-                <details>
-                  <summary>Artifact details</summary>
-                  <p>Package SHA-256</p>
-                  <code>{review.artifact_sha256}</code>
-                </details>
-              </div>
-              <div className={styles.reportAction}>
-                <Link href={reviewHref}>Read the release report</Link>
-              </div>
-            </> : <>
-              <div className={styles.reportFinding}>
-                <h2>Check the version you’re installing.</h2>
-                <p>Search the registry to find available reports and scan status for a specific release.</p>
-              </div>
-              <div className={styles.reportAction}><Link href="/registry">Browse the registry</Link></div>
-            </>}
-          </aside>
       </section>
 
       <section className={styles.demoSection} id="how" aria-labelledby="demo-heading">
