@@ -6,22 +6,23 @@
 :root {
   color-scheme: light;
 
-  --ledger-paper: #f7f9fc;
+  --ledger-paper: #f6f8f8;
   --ledger-white: #ffffff;
-  --ledger-ink: #182433;
-  --ledger-muted: #5b6878;
-  --ledger-line: #dfe6ee;
+  --ledger-ink: #10242b;
+  --ledger-muted: #51626b;
+  --ledger-line: #d9e2e3;
   --ledger-line-strong: #b8c7d5;
   --ledger-signal: #286e66;
-  --ledger-signal-soft: #edf7f4;
+  --ledger-signal-soft: #e7f6f1;
   --ledger-signal-hover: #dcefeb;
   --ledger-signal-strong: #a6cec8;
-  --ledger-signal-ink: #24645f;
+  --ledger-signal-ink: #075c4d;
   --ledger-focus: #286f67;
   --ledger-amber: #986300;
-  --ledger-night: #213447;
+  --ledger-night: #10242b;
 
   --paper: var(--ledger-paper);
+  --font-brand: var(--font-sans);
   --white: var(--ledger-white);
   --ink: var(--ledger-ink);
   --ink-2: #334255;
@@ -83,9 +84,28 @@ body {
 
 .siteHeader {
   border-bottom-color: var(--ledger-line) !important;
-  background: rgb(255 255 255 / 92%) !important;
-  box-shadow: 0 1px 0 rgb(24 36 51 / 6%) !important;
+  background: #fff !important;
+  box-shadow: none !important;
 }
+
+.siteFrame .wordmark strong {
+  font: 650 1.34rem/1 var(--sans) !important;
+  letter-spacing: -.045em !important;
+}
+.siteFrame .headerInner { max-width: 1240px; }
+.siteFrame .primaryNav > a, .siteFrame .navMenu > button { font-weight: 550; border-radius: 6px; }
+.siteFrame .headerProductCta, .siteFrame .footerCta {
+  background: var(--ledger-ink) !important;
+  color: white !important;
+  border: 1px solid var(--ledger-ink) !important;
+  border-radius: 7px !important;
+  box-shadow: none !important;
+}
+.siteFrame .headerProductCta:hover, .siteFrame .footerCta:hover { background: var(--ledger-signal) !important; }
+.siteFrame .footerMain { max-width: 1240px; margin-inline: auto; }
+.siteFrame .footerLead h2 { font-size: clamp(1.9rem,3vw,2.75rem); line-height: 1.04; }
+.siteFrame .footerLinks a { font-weight: 500; }
+.siteFrame .footerLinks strong { font: 500 .82rem var(--mono); text-transform: uppercase; letter-spacing: .05em; }
 
 .wordmark > span {
   border: 1px solid var(--ledger-signal-strong);
