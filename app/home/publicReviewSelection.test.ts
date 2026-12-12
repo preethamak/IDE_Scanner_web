@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PublicInventoryItem } from "@/lib/productData";
 
 vi.mock("@/lib/productData", () => ({ getPublicInventory: vi.fn() }));
-import { publicReviewHref, selectPublicReview } from "./AuthorityLanding";
+import { publicReviewHref, recordedCapabilityLabels, selectPublicReview } from "./AuthorityLanding";
 
 const artifact = (patch: Partial<PublicInventoryItem> = {}): PublicInventoryItem => ({
   scan_id: "scan-exact", extension_id: "publisher.extension", version: "1.2.3",
@@ -33,6 +33,11 @@ describe("homepage public artifact selection", () => {
     const explained = artifact({ decision: "review", decision_reason: "This release needs a permissions review." });
     expect(selectPublicReview([eslint, unexplained, explained])).toBe(explained);
     expect(selectPublicReview([eslint, unexplained])).toBe(unexplained);
+  });
+
+  it("lists only capability families actually named in the published assessment", () => {
+    expect(recordedCapabilityLabels({ observed: ["network", "process_execution", "network", "Invalid value", 4], expected: ["filesystem"] })).toEqual(["network", "process execution"]);
+    expect(recordedCapabilityLabels({ expected: ["filesystem"] })).toEqual([]);
   });
 
   it("keeps the exact version and scan identity in an escaped evidence link", () => {
