@@ -16,6 +16,11 @@ describe("comparison baseline selection", () => {
   it("respects an explicitly selected distinct baseline", () => {
     expect(chooseBaselineVersion(versions("1.5.8", "1.5.7", "1.5.6"), "1.5.8", "1.5.7")).toBe("1.5.8");
   });
+  it("does not silently substitute a missing or identical explicit baseline", () => {
+    const listed = versions("3.0.0", "2.0.0", "1.0.0");
+    expect(chooseBaselineVersion(listed, "1.5.0", "3.0.0")).toBe("");
+    expect(chooseBaselineVersion(listed, "3.0.0", "3.0.0")).toBe("");
+  });
   it("orders prereleases and large numeric segments using SemVer rules", () => {
     expect(chooseBaselineVersion(versions("1.0.0", "1.0.0-rc.10", "1.0.0-rc.2"), "", "1.0.0")).toBe("1.0.0-rc.10");
     expect(chooseBaselineVersion(versions("90071992547409930.0.0", "90071992547409929.0.0"), "", "90071992547409930.0.0")).toBe("90071992547409929.0.0");
