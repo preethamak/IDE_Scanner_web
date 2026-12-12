@@ -473,11 +473,11 @@
   .hero .heroKicker { grid-row: 1; }
   .hero h1 { grid-row: 2; margin-top: 0; }
   .page .heroLead { grid-row: 3; margin-top: 0; }
-  .packageFigure { grid-row: 4; }
+  .packageFigure { grid-row: 6; }
   .packageVisual { aspect-ratio: 2.05; }
   .packageCaption > span,
   .packageCase,
   .packageCaseAction { padding: 7px 10px; }
-  .heroSearch { grid-row: 5; margin-top: 0; }
-  .heroLinks { grid-row: 6; margin-top: 3px; }
+  .heroSearch { grid-row: 4; margin-top: 0; }
+  .heroLinks { grid-row: 5; margin-top: 3px; }
 }
