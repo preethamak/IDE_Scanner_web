@@ -78,11 +78,12 @@ test("homepage search metadata and public evidence are available without JavaScr
   }
 });
 
-for (const width of [390, 1440]) {
+for (const [width, height] of [[360, 800], [390, 844], [1440, 900]]) {
   test(`homepage historical proof and exact public report are distinct at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
+    await page.setViewportSize({ width, height });
     await page.goto("/");
-    await expect(page.getByRole("textbox", { name: "Find an extension" })).toBeInViewport();
+    await expect(page.getByRole("textbox", { name: "Find an extension" })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Find extension" })).toBeInViewport({ ratio: 1 });
     const art = page.locator("figure").filter({ has: page.getByText("Historical case study", { exact: false }) });
     await expect(art.getByRole("img", { name: "Illustration of two layered extension packages" })).toBeVisible();
     await expect(art.getByText("18.94.0", { exact: true })).toBeVisible();
