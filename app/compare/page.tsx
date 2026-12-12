@@ -48,7 +48,6 @@ type CompletedComparison = {
   name: string;
   baseline: string;
   current: string;
-  versions: Version[];
   evidence: CompareResult;
 };
 
@@ -118,7 +117,11 @@ function CompareWorkspace() {
       setExtensionId(id);
       setProduct(nextProduct);
       setCurrent(nextCurrent);
-      setBaseline(chooseBaselineVersion(nextVersions, preferredFrom, nextCurrent));
+      const nextBaseline = chooseBaselineVersion(nextVersions, preferredFrom, nextCurrent);
+      setBaseline(nextBaseline);
+      if (preferredFrom && !nextBaseline) {
+        setError(`The requested baseline (${preferredFrom}) is unavailable for this comparison. Choose a baseline to continue.`);
+      }
     } catch (cause) {
       if (sequence !== requestSequence.current || controller.signal.aborted) return;
       setError(cause instanceof Error ? cause.message : "The extension could not be loaded.");
@@ -157,7 +160,7 @@ function CompareWorkspace() {
     const sequence = requestSequence.current;
     const controller = new AbortController();
     activeRequest.current = controller;
-    const identity = { extensionId, name: product?.extension?.display_name || extensionId, baseline, current, versions: product?.versions || [] };
+    const identity = { extensionId, name: product?.extension?.display_name || extensionId, baseline, current };
     setComparing(true);
     try {
       const query = new URLSearchParams({ from: baseline, to: current });
@@ -245,12 +248,12 @@ function CompareWorkspace() {
       </section>
 
       {error ? <p className="compareError" role="alert"><AlertTriangle /> {error}</p> : null}
-      {result ? <ComparisonResult extensionId={result.extensionId} name={result.name} baseline={result.baseline} current={result.current} result={result.evidence} versions={result.versions} /> : null}
+      {result ? <ComparisonResult extensionId={result.extensionId} name={result.name} baseline={result.baseline} current={result.current} result={result.evidence} /> : null}
     </main>
   );
 }
 
-function ComparisonResult({ extensionId, name, baseline, current, result, versions }: { extensionId: string; name: string; baseline: string; current: string; result: CompareResult; versions: Version[] }) {
+function ComparisonResult({ extensionId, name, baseline, current, result }: { extensionId: string; name: string; baseline: string; current: string; result: CompareResult }) {
   const from = result.from || {};
   const to = result.to || {};
   const changes = result.changes || {};
@@ -267,9 +270,9 @@ function ComparisonResult({ extensionId, name, baseline, current, result, versio
     </div>
     {!comparable ? <div className="comparisonUnavailable productComparisonUnavailable"><AlertTriangle /><div><strong>Not comparable yet</strong><p>{String(result.reason || "Both exact releases need completed analysis before a release diff can be generated.")}</p></div></div> : null}
     <div className="releasePair">
-      <ReleaseCard label="Baseline" version={baseline} data={from} extensionId={extensionId} versions={versions} />
+      <ReleaseCard label="Baseline" version={baseline} data={from} extensionId={extensionId} />
       <div className="releasePairArrow" aria-hidden="true"><ArrowRight /></div>
-      <ReleaseCard label="Decision release" version={current} data={to} extensionId={extensionId} versions={versions} current />
+      <ReleaseCard label="Decision release" version={current} data={to} extensionId={extensionId} current />
     </div>
     {comparable ? <>
       {!result.attribution?.evidence_changes ? <p className="comparisonFootnote">Scanner provenance is missing or differs. Finding and capability differences are review context; they cannot be attributed to this update.</p> : null}
@@ -289,12 +292,11 @@ function ComparisonResult({ extensionId, name, baseline, current, result, versio
   </section>;
 }
 
-function ReleaseCard({ label, version, data, extensionId, versions, current = false }: { label: string; version: string; data: Record<string, unknown>; extensionId: string; versions: Version[]; current?: boolean }) {
-  const row = versions.find((item) => String(item.version) === version);
-  const scanId = String(data.scan_id || row?.latest_scan_id || "");
+function ReleaseCard({ label, version, data, extensionId, current = false }: { label: string; version: string; data: Record<string, unknown>; extensionId: string; current?: boolean }) {
+  const scanId = typeof data.scan_id === "string" ? data.scan_id : "";
   const href = scanId ? `/extensions/${encodeURIComponent(extensionId)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : `/extensions/${encodeURIComponent(extensionId)}/versions/${encodeURIComponent(version)}`;
-  const decision = String(data.decision || row?.decision || "not scanned").replaceAll("_", " ");
-  return <article className={`releaseCard ${current ? "isCurrent" : ""}`}><span>{label}</span><strong>{version}</strong><small>{decision.toUpperCase()}</small><dl><div><dt>Coverage</dt><dd>{data.coverage_percent == null ? "—" : `${String(data.coverage_percent)}%`}</dd></div><div><dt>Findings</dt><dd>{data.findings == null ? "—" : String(data.findings)}</dd></div><div><dt>Files</dt><dd>{data.files == null ? "—" : String(data.files)}</dd></div></dl><Link href={href}>Open exact evidence <ArrowRight /></Link></article>;
+  const decision = String(data.decision || "scan evidence unavailable").replaceAll("_", " ");
+  return <article className={`releaseCard ${current ? "isCurrent" : ""}`}><span>{label}</span><strong>{version}</strong><small>{decision.toUpperCase()}</small><dl><div><dt>Coverage</dt><dd>{data.coverage_percent == null ? "—" : `${String(data.coverage_percent)}%`}</dd></div><div><dt>Findings</dt><dd>{data.findings == null ? "—" : String(data.findings)}</dd></div><div><dt>Files</dt><dd>{data.files == null ? "—" : String(data.files)}</dd></div></dl><Link href={href}>{scanId ? "Open exact evidence" : "Open version summary"} <ArrowRight /></Link></article>;
 }
 
 function Delta({ label, value, tone }: { label: string; value: string; tone: "quiet" | "attention" | "good" }) { return <article className={`delta ${tone}`}><span>{label}</span><strong>{value}</strong></article>; }
