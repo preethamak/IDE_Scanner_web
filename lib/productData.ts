@@ -6,6 +6,7 @@ import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct, ge
 import { unstable_cache } from "next/cache";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cloudflarePrivateAvailable, getCloudflareAuthorizedScanProduct, getCloudflareScanProduct, getCloudflareScanSummary } from "@/lib/cloudflareDeepScan";
+import { publishedReportCorrection } from "@/lib/publishedReportCorrections";
 import { mergeReleaseHistory } from "@/lib/marketplaceReleaseHistory";
 import { hasAccuracyGateAttestation } from "@/lib/publicationHealth";
 
@@ -48,7 +49,10 @@ const cachedRegistryExtension = unstable_cache(
   { revalidate: 900, tags: ["registry-search"] },
 );
 
-export function getPublicSecurityFeed(limit = 6): Promise<PublicSecurityFeedItem[]> { return cachedSecurityFeed(limit); }
+export async function getPublicSecurityFeed(limit = 6): Promise<PublicSecurityFeedItem[]> {
+  const items = await cachedSecurityFeed(limit + 1);
+  return items.filter((item) => !publishedReportCorrection(item.scan_id)).slice(0, limit);
+}
 
 /** Current-policy reproducible scans only. Development and private work never enter this catalog. */
 let lastSuccessfulInventoryRefresh: string | null = null;
