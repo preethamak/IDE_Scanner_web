@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cloudflareNotificationProvider, cloudflareNotificationRequest } from "./cloudflareNotificationDelivery";
 import {
   MAX_NOTIFICATION_DELIVERY_ATTEMPTS,
@@ -32,8 +32,18 @@ describe("Cloudflare notification queue", () => {
   });
 
   it("leaves email and Jira attempts for the authenticated route while sending webhooks", async () => {
-    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
-    using sqlite = new DatabaseSync(":memory:");
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+      DatabaseSync: new (path: string) => {
+        exec(sql: string): void;
+        close(): void;
+        prepare(sql: string): {
+          all(...values: string[]): Array<Record<string, unknown>>;
+          run(...values: string[]): { changes: number };
+        };
+      };
+    };
+    const sqlite = new DatabaseSync(":memory:");
+    onTestFinished(() => sqlite.close());
     sqlite.exec(`
       CREATE TABLE app_notification_deliveries (
         id TEXT PRIMARY KEY, kind TEXT, target TEXT, payload_json TEXT,
