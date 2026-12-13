@@ -13,14 +13,26 @@ export function notificationRetryAt(attempts: number, now = Date.now()): string 
   return new Date(now + delayMinutes * 60_000).toISOString();
 }
 
+// Restrict the native Worker before LIMIT so authenticated-only rows neither
+// lose retry attempts nor block due webhooks behind them. Older queue rows can
+// store their real provider in payload_json rather than the kind column.
+const directWebhookWhere = ` AND kind IN ('generic_webhook','slack_webhook')
+  AND target LIKE 'https://%'
+  AND CASE WHEN json_valid(payload_json) THEN
+    COALESCE(NULLIF(json_extract(payload_json, '$.provider'), ''), kind)
+      IN ('generic_webhook','slack_webhook')
+    ELSE 0 END`;
+
 /** Deliver due D1-backed workspace notifications from either cron entrypoint. */
 export async function deliverCloudflareNotifications(
   db: PrivateDatabase,
   now = new Date().toISOString(),
-  deliveryRequest: DeliveryRequest = workerSafeDelivery,
+  authenticatedDeliveryRequest?: DeliveryRequest,
 ) {
+  const deliveryRequest = authenticatedDeliveryRequest ?? workerSafeDelivery;
+  const eligible = authenticatedDeliveryRequest ? "" : directWebhookWhere;
   const pending = await db
-    .prepare("SELECT id,kind,target,payload_json,attempts FROM app_notification_deliveries WHERE status IN ('pending','failed') AND next_attempt_at<=? ORDER BY created_at LIMIT 50")
+    .prepare(`SELECT id,kind,target,payload_json,attempts FROM app_notification_deliveries WHERE status IN ('pending','failed') AND next_attempt_at<=?${eligible} ORDER BY created_at LIMIT 50`)
     .bind(now)
     .all<Record<string, unknown>>();
   let sent = 0;
