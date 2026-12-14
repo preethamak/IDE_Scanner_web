@@ -36,10 +36,10 @@ npx() {
   test "$1 $2 $3 $4 $5 $6" = "wrangler d1 execute ABSCISSA_REGISTRY --remote --file" || return 1
   printf 'wrote only the staging database\\n' > "$WROTE"
 }
-source scripts/prepare-public-catalog-cutover.sh
+source scripts/prepare-public-catalog-cutover.sh "$MODE"
 `;
 
-function run(liveDatabase) {
+function run(liveDatabase, mode = "") {
   const dir = mkdtempSync(join(tmpdir(), "catalog-reconcile-"));
   const output = join(dir, "output");
   const wrote = join(dir, "wrote");
@@ -49,7 +49,7 @@ function run(liveDatabase) {
       cwd: new URL("../", import.meta.url),
       encoding: "utf8",
       env: {
-        ...process.env, WROTE: wrote, GITHUB_OUTPUT: output,
+        ...process.env, MODE: mode, WROTE: wrote, GITHUB_OUTPUT: output,
         CLOUDFLARE_ACCOUNT_ID: "fixture-account", CLOUDFLARE_API_TOKEN: "fixture-token",
         VERSION_RESPONSE: JSON.stringify({
           success: true,
@@ -81,6 +81,13 @@ describe("automatic catalog cutover reconciliation", () => {
   it("refuses to refresh when production uses an unexpected database", () => {
     const result = run(unexpected);
     expect(result.status).toBe(1);
+    expect(result.wrote).toBe(false);
+  });
+
+  it("blocks code-only deploy while the legacy database is active", () => {
+    const result = run(source, "--require-live-target");
+    expect(result.status).toBe(1);
+    expect(result.stderr + result.stdout).toContain("Run the standard Cloudflare deployment");
     expect(result.wrote).toBe(false);
   });
 });

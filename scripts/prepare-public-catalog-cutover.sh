@@ -41,6 +41,10 @@ if [[ "$live_id" == "$target_id" ]]; then
   echo "The production Worker already serves the isolated catalog."
   exit 0
 fi
+if [[ "${1:-}" == "--require-live-target" ]]; then
+  echo "::error::The catalog has not switched. Run the standard Cloudflare deployment to verify and migrate it."
+  exit 1
+fi
 if [[ "$live_id" != "$source_id" ]]; then
   echo "::error::The production Worker is serving an unexpected catalog database."
   exit 1
