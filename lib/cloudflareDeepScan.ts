@@ -1,3 +1,4 @@
+import { recordedScores } from "./reportScores";
 import "server-only";
 import { cache } from "react";
 import { registryAssets, registryProductAsset } from "./registryAssets";
@@ -427,8 +428,8 @@ async function readCloudflareScanProduct(db: PrivateDatabase, extensionId: strin
     baseline_diff: jsonObject(detail.baseline_diff),
     verdict: String(detail.verdict || "review"),
     severity: String(detail.severity || "INFO"),
-    risk_score: Number(detail.risk_score || 0),
-    malware_score: Number(detail.malware_score || 0),
+    ...recordedScores(detail),
+    analysis_coverage: coverage,
     coverage_percent: Number(coverage.coverage_percent || 0),
     provider_coverage: jsonObject(coverage.providers),
     created_at: String(reportRow.created_at || metadata.created_at || nowIso()),
