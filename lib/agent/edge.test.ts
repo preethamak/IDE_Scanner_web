@@ -32,6 +32,16 @@ describe("Abscissa agent account boundary", () => {
       expect(configuration({ ...env, AGENT_ISSUER: value }, origin)).toBeNull();
     }
   });
+  it("allows the reviewed disposable issuer only on the isolated pilot hostname", () => {
+    const pilot = "https://agent-pilot.abscissa.dev";
+    const beta = { ...env, AGENT_SITE_ORIGIN: pilot, AGENT_ISSUER: "https://agent-issuer.vercel.app", AGENT_DISPOSABLE_PILOT: "1" };
+    expect(configuration(beta, pilot)).not.toBeNull();
+    expect(configuration({ ...beta, AGENT_DISPOSABLE_PILOT: undefined }, pilot)).toBeNull();
+    expect(configuration({ ...beta, AGENT_ISSUER: "https://other.vercel.app" }, pilot)).toBeNull();
+    expect(configuration({ ...beta, AGENT_SITE_ORIGIN: "https://abscissa.dev" }, "https://abscissa.dev")).toBeNull();
+    expect(configuration({ ...beta, AGENT_SITE_ORIGIN: "https://testui.abscissa.dev" }, "https://testui.abscissa.dev")).toBeNull();
+    expect(configuration(beta, "https://abscissa.dev")).toBeNull();
+  });
   it("leaves all personal and admin routes untouched", async () => {
     for (const path of [
       "/",

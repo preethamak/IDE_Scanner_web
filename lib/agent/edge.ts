@@ -54,7 +54,10 @@ export function configuration(
     env.AGENT_ENABLED !== "1" ||
     !httpsOrigin(origin) ||
     requestOrigin !== origin ||
-    !httpsOrigin(issuer) ||
+    (!httpsOrigin(issuer) &&
+      !(env.AGENT_DISPOSABLE_PILOT === "1" &&
+        origin === "https://agent-pilot.abscissa.dev" &&
+        issuer === "https://agent-issuer.vercel.app")) ||
     issuer === origin ||
     !db ||
     typeof client !== "string" ||

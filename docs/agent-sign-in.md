@@ -31,3 +31,19 @@ This Linux runner copies its Playwright spec into the provider's test directory 
 3. On the Worker, set `AGENT_SITE_ORIGIN`, `AGENT_ISSUER` (both bare HTTPS origins) and `AGENT_CLIENT_ID`. Set the secret binding `AGENT_PKCS8` to the base64-encoded DER PKCS#8 website key from step 1. Do not paste keys into documentation, chat, browser forms or build output. Build Next.js with `NEXT_PUBLIC_AGENT_LOGIN=1` and set the runtime variable `AGENT_ENABLED=1` only for the approved release. Both switches default off.
 4. Keep the private staging GitHub gate intact. A clean autonomous browser cannot use that deployment. Use an approved isolated pilot hostname for the first hosted test, with a fresh registration, an isolated database and no privileged data. Do not reuse an operator's browser or cookies. Confirm the issuer and console are reachable, then register and approve a test agent. Repeat both visits including saving, sign-out, a fresh browser, removal, and blocking a new visit after disabling registration.
 5. Use the normal reviewed staging and production workflows after collecting hosted evidence. Disable the feature by removing `AGENT_ENABLED` and rebuilding without the public switch. End outstanding site sessions at the site before re-enabling. A provider revocation blocks new sign-ins, while an existing site session lasts until logout or its 30-minute expiry.
+
+## Disposable Abscissa hosted rehearsal
+
+The separate `wrangler.agent-pilot.json` Worker uses the identical OIDC and
+reading-list implementation, with only the dedicated pilot D1 database and no
+human authentication, scan, billing, admin, staging or scheduled-job bindings.
+It serves only `agent-pilot.abscissa.dev` and remains noindex. The actual
+Abscissa homepage and account-button integration are tested by the local
+browser suite. Do not deploy this Worker to production or private staging.
+
+The exact Agent ID issuer alias `https://agent-issuer.vercel.app` is accepted
+only on this isolated pilot origin with `AGENT_DISPOSABLE_PILOT=1`.
+The permanent-site configuration continues rejecting temporary issuers.
+Deploy the pilot disabled first; only set the activation switch after
+DNS verification, website key binding and the restricted issuer are ready.
+All beta accounts are disposable.
