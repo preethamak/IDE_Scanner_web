@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareScanEvidence, evidenceAttribution, summarizeScan } from "@/lib/extensionComparison";
+import { comparisonAvailability, comparisonEvidence, compareAssessmentRecommendation, compareScanEvidence, evidenceAttribution, summarizeAssessment, summarizeScan } from "@/lib/extensionComparison";
 
 describe("immutable scan comparison", () => {
   const baseline = {
@@ -8,6 +8,53 @@ describe("immutable scan comparison", () => {
     files: [{ path: "extension.js", sha256: "old", size_bytes: 10, kind: "file" }],
     dependencies: [{ name: "left-pad", version: "1.0.0", relationship: "runtime", advisories: [] }],
   };
+
+  const currentScan = { id: "fixture-scan", extension_id: "publisher.extension", version: "2.0.0", analysis_status: "complete", artifact_sha256: "b".repeat(64), decision: "allow", report_notice_availability: "available", assessment_current: true, report_notice: null };
+  const notice = { scan_id: currentScan.id, extension_id: currentScan.extension_id, version: currentScan.version, artifact_sha256: currentScan.artifact_sha256, public_note: "Synthetic notice.", revision: 1 };
+
+  it.each(["corrected", "withdrawn", "under_review"])("keeps a %s historical Allow distinct from current recommendation", state => {
+    const scan = { ...currentScan, assessment_current: false, report_notice: { ...notice, state, private_field: "fixture-not-public" } };
+    const summary = summarizeScan("2.0.0", { ...baseline, scan });
+    expect(summary).toMatchObject({ scan_id: currentScan.id, decision: "allow", artifact_sha256: currentScan.artifact_sha256, assessment_state: state, assessment_current: false, report_notice: { state, public_note: "Synthetic notice." } });
+    expect(JSON.stringify(summary)).not.toContain("fixture-not-public");
+    const from = { ...summarizeAssessment(currentScan), decision: "allow" };
+    expect(compareAssessmentRecommendation(from, summary, true, "allow").recommendation).toBe("needs human review");
+    expect(compareAssessmentRecommendation(summary, from, true, "allow").recommendation).toBe("needs human review");
+  });
+
+  it("withholds unrelated notice details and fails closed on missing, mismatched, or incomplete state", () => {
+    expect(summarizeAssessment({ ...currentScan, report_notice_availability: "unavailable" })).toMatchObject({ assessment_state: "notice_unverified", assessment_current: null });
+    expect(summarizeAssessment({ ...currentScan, report_notice: { ...notice, scan_id: "other-scan", state: "corrected", public_note: "unrelated note" } })).toMatchObject({ assessment_state: "notice_unverified", report_notice: null, report_notice_availability: "unavailable" });
+    expect(summarizeAssessment({ ...currentScan, report_notice: undefined })).toMatchObject({ assessment_state: "notice_unverified" });
+    expect(summarizeAssessment({ ...currentScan, analysis_status: "incomplete" })).toMatchObject({ assessment_state: "analysis_incomplete", assessment_current: false });
+    expect(summarizeAssessment({ ...currentScan, artifact_sha256: "" })).toMatchObject({ assessment_state: "identity_unverified" });
+  });
+
+  it("requires current evidence on both sides and the exact candidate gate, with a current block remaining a block", () => {
+    const current = { ...summarizeAssessment(currentScan), decision: "allow" };
+    const resolved = { ...summarizeAssessment({ ...currentScan, report_notice: { ...notice, state: "resolved" } }), decision: "allow" };
+    expect(resolved.assessment_state).toBe("notice_clear");
+    expect(compareAssessmentRecommendation(current, resolved, true, "allow").recommendation).toBe("safe to recommend");
+    expect(compareAssessmentRecommendation(current, resolved, true, null).recommendation).toBe("needs human review");
+    expect(compareAssessmentRecommendation(current, { ...resolved, decision: "block" }, true, "block").recommendation).toBe("do not recommend");
+    expect(compareAssessmentRecommendation(current, { ...resolved, decision: "review" }, true, null).recommendation).toBe("needs human review");
+  });
+
+  it("keeps summary-only and mismatched requested scans distinct from complete artifact evidence", () => {
+    const scan = { ...currentScan, artifact_identity: { registry: "vs-marketplace", target_platform: "linux-x64", sha256: currentScan.artifact_sha256 } };
+    const full = { scan, detail_state: "complete", findings: [], files: [{ path: "fixture.js", sha256: scan.artifact_sha256 }], dependencies: [] };
+    const left = comparisonEvidence(full, scan.extension_id, scan.version, scan.id);
+    const summary = comparisonEvidence({ ...full, detail_state: "summary_only", files: [] }, scan.extension_id, scan.version, scan.id);
+    expect(comparisonAvailability(left, summary)).toMatchObject({ comparable: false, reason: expect.stringContaining("summary") });
+    expect(summarizeScan(scan.version, summary)).toMatchObject({ scan_id: scan.id, detail_state: "summary_only", findings: null, files: null, dependencies: null, capabilities: null, decision: "allow" });
+    const mismatch = comparisonEvidence(full, scan.extension_id, scan.version, "other-scan");
+    expect(summarizeScan(scan.version, mismatch)).toMatchObject({ identity_state: "mismatch", findings: null, files: null });
+    expect(mismatch.scan).toBeNull();
+    const crossRegistry = comparisonEvidence({ ...full, scan: { ...scan, artifact_identity: { ...scan.artifact_identity, registry: "openvsx" } } }, scan.extension_id, scan.version);
+    const crossPlatform = comparisonEvidence({ ...full, scan: { ...scan, artifact_identity: { ...scan.artifact_identity, target_platform: "darwin-arm64" } } }, scan.extension_id, scan.version);
+    expect(comparisonAvailability(left, crossRegistry).comparable).toBe(false);
+    expect(comparisonAvailability(left, crossPlatform).comparable).toBe(false);
+  });
 
   it("reports added and removed evidence against exact scan ids", () => {
     const target = {
