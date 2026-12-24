@@ -17,16 +17,26 @@ const compareScans = ["1.0.0", "2.0.0"].map((version, index) => ({
   version, scan: {
     id: "e2e-published-v" + (index + 1), extension_id: compareId, version,
     artifact_sha256: String(index + 1).repeat(64), analysis_status: "complete",
+    artifact_identity: { registry: "vs-marketplace", target_platform: "universal", sha256: String(index + 1).repeat(64), verified: true },
     decision: index ? "review" : "allow", severity: index ? "MEDIUM" : "INFO",
-    coverage_percent: 100, created_at: "2026-09-30T00:00:00.000Z",
+    coverage_percent: 100, analysis_coverage: { status: "complete", required_providers_complete: true, executable_file_coverage_percent: 100 }, created_at: "2026-09-30T00:00:00.000Z",
   },
   findings: index ? [{ rule_id: "fixture-added-rule", title: "Added fixture rule", severity: "MEDIUM", file_refs: ["index.js"] }] : [],
   files: [{ path: "index.js", sha256: String(index + 1).repeat(64), size_bytes: 10 }],
   dependencies: [],
 }));
 fixture.products[compareId] = {
-  extension: compareExtension, versions: compareScans.map((r, i) => ({ version: r.version, extension_id: compareId, is_latest: i === 1, latest_scan_id: r.scan.id })),
+  detail_state: "complete", extension: compareExtension, versions: compareScans.map((r, i) => ({ version: r.version, extension_id: compareId, is_latest: i === 1, latest_scan_id: r.scan.id })),
   scans: compareScans,
+};
+// A compact snapshot can attest an exact historical scan without storing its
+// detailed file/findings/dependency rows. This is local synthetic data only.
+const summaryId = "e2e.summary-fixture";
+const summaryScans = compareScans.map((entry, index) => ({ ...entry,
+  scan: { ...entry.scan, id: `e2e-summary-v${index + 1}`, extension_id: summaryId }, findings: [], files: [], dependencies: [],
+}));
+fixture.products[summaryId] = { detail_state: "summary_only", extension: { ...compareExtension, id: summaryId },
+  versions: summaryScans.map((entry, index) => ({ version: entry.version, extension_id: summaryId, is_latest: index === 1, latest_scan_id: entry.scan.id })), scans: summaryScans,
 };
 const fixtureBody = JSON.stringify(fixture);
 createServer((request, response) => {
