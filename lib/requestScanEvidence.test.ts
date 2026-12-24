@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), cloudflare: vi.fn(), owned: vi.fn(), ownedExact: vi.fn(), published: vi.fn(), version: vi.fn(), exact: vi.fn(), server: vi.fn(), legacy: {} }));
+const mocks = vi.hoisted(() => ({ attachNotice: vi.fn(), auth: vi.fn(), cloudflare: vi.fn(), owned: vi.fn(), ownedExact: vi.fn(), published: vi.fn(), version: vi.fn(), exact: vi.fn(), server: vi.fn(), legacy: {} }));
+vi.mock("@/lib/admin/reportNotices", () => ({ attachReportNotice: mocks.attachNotice }));
 vi.mock("@/lib/auth", () => ({ authenticated: mocks.auth }));
 vi.mock("@/lib/cloudflareDeepScan", () => ({ cloudflarePrivateAvailable: mocks.cloudflare, getCloudflareAuthorizedVersionProduct: mocks.owned, getCloudflareAuthorizedScanProduct: mocks.ownedExact }));
 vi.mock("@/lib/cloudflarePrivate", () => ({ parseCookies: (header: string) => ({ gr_trial: header.split("gr_trial=")[1] || "" }) }));
@@ -12,6 +13,7 @@ describe("request-scoped evidence access", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.cloudflare.mockReturnValue(true);
+    mocks.attachNotice.mockImplementation(async product => ({ ...product, scan: { ...product.scan, report_notice_availability: "available", assessment_current: false, report_notice: { state: "corrected" } } }));
     mocks.auth.mockRejectedValue(new Error("signed out"));
     mocks.owned.mockResolvedValue(null);
     mocks.ownedExact.mockResolvedValue(null);
@@ -26,6 +28,29 @@ describe("request-scoped evidence access", () => {
     expect(mocks.owned).toHaveBeenCalledWith("publisher.extension", "1", "owner", "");
     expect(mocks.version).not.toHaveBeenCalled();
   });
+  it("attaches notice exactly once to authorized direct owned results when Compare opts in", async () => {
+    mocks.auth.mockResolvedValue({ provider: "cloudflare", db: null, user: { id: "owner" } });
+    const raw = { scan: { id: "owned", decision: "allow" } };
+    mocks.owned.mockResolvedValue(raw);
+    const read = await requestScanEvidence(new Request("https://example.test"), { includeOwnedNotice: true });
+    expect(await read!("publisher.extension", "1")).toMatchObject({ scan: { id: "owned", decision: "allow", assessment_current: false, report_notice: { state: "corrected" } } });
+    expect(mocks.attachNotice).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(mocks.published).not.toHaveBeenCalled();
+  });
+
+  it("attaches notice only to the authorized guest scan and does not re-read public notices", async () => {
+    const read = await requestScanEvidence(new Request("https://example.test", { headers: { cookie: "gr_trial=fixture-token" } }), { includeOwnedNotice: true });
+    const raw = { scan: { id: "owned-guest" } };
+    mocks.ownedExact.mockResolvedValueOnce(raw);
+    const publicProduct = { scan: { id: "public", report_notice_availability: "available", assessment_current: true } };
+    mocks.published.mockResolvedValueOnce(publicProduct);
+    expect(await read!("publisher.extension", "1", "owned-guest")).toMatchObject({ scan: { id: "owned-guest", assessment_current: false } });
+    expect(await read!("publisher.extension", "1", "public")).toBe(publicProduct);
+    expect(mocks.attachNotice).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(await read!("publisher.extension", "1", "denied")).toBeNull();
+    expect(mocks.attachNotice).toHaveBeenCalledTimes(1);
+  });
+
   it("pins explicit scan IDs and never silently substitutes the latest report", async () => {
     mocks.auth.mockResolvedValue({ provider: "cloudflare", db: null, user: { id: "owner" } });
     const read = await requestScanEvidence(new Request("https://example.test"));

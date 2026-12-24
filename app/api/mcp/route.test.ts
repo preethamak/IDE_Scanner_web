@@ -17,7 +17,7 @@ const { getBadgeDecision, getPublicVersionSummary, getPublicAnalysisHistory, get
 }));
 
 vi.mock("@/lib/productData", () => ({ getBadgeDecision, getPublicVersionSummary, getPublicAnalysisHistory, getPublicInventory, getPublishedVersionScanProduct, listCatalog }));
-vi.mock("@/lib/gateLookup", () => ({ lookupGateVerdict, isValidGateCheck }));
+vi.mock("@/lib/gateLookup", () => ({ lookupGateVerdict, isValidGateCheck, formatGateResult: (_check: unknown, scan: { fixture_gate_fail?: boolean }) => ({ verdict: scan.fixture_gate_fail ? "fail" : "pass" }) }));
 vi.mock("@/lib/alternatives", () => ({ rankAlternatives }));
 vi.mock("@/lib/supabase", () => ({ publicDb }));
 vi.mock("@/lib/trustTiers", () => ({ deriveTrustTier: vi.fn(() => ({ tier: "verified", summary: "Verified" })) }));
@@ -127,9 +127,47 @@ describe("public MCP endpoint", () => {
   });
 
   it("compares two exact releases and fails closed when the candidate is unreviewed", async () => {
-    getPublishedVersionScanProduct.mockResolvedValueOnce({ scan: { id: "scan-old", decision: "allow", severity: "low", coverage_percent: 100, artifact_sha256: "a".repeat(64) }, findings: [{ rule_id: "network-request" }] }).mockResolvedValueOnce({ version: { version: "2.0.0" }, scan: null, findings: [] });
+    getPublishedVersionScanProduct.mockResolvedValueOnce({ scan: { id: "scan-old", analysis_status: "complete", decision: "allow", severity: "low", coverage_percent: 100, artifact_sha256: "a".repeat(64) }, findings: [{ rule_id: "network-request" }] }).mockResolvedValueOnce({ version: { version: "2.0.0" }, scan: null, findings: [] });
     const response = await POST(request({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "compare_extension_releases", arguments: { extension: "sample.extension", from_version: "1.0.0", to_version: "2.0.0" } } }));
-    await expect(response.json()).resolves.toMatchObject({ result: { structuredContent: { from: { analysis_state: "analyzed", decision: "allow" }, to: { analysis_state: "unreviewed" }, changes: { artifact_sha256: true, removed_finding_ids: ["network-request"] }, recommendation: "needs human review" } } });
+    await expect(response.json()).resolves.toMatchObject({ result: { structuredContent: { from: { analysis_state: "analyzed", decision: "allow" }, to: { analysis_state: "unreviewed" }, evidence_comparable: false, changes: { artifact_sha256: null, removed_finding_ids: null }, recommendation: "needs human review" } } });
+  });
+
+  const exactScan = (version: string) => ({ id: `fixture-${version}`, extension_id: "sample.extension", version,
+    analysis_status: "complete", artifact_sha256: (version === "1.0.0" ? "a" : "b").repeat(64),
+    decision: "allow", severity: "low", coverage_percent: 100,
+    report_notice_availability: "available", assessment_current: true, report_notice: null });
+  const compareRequest = () => request({ jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "compare_extension_releases", arguments: { extension: "sample.extension", from_version: "1.0.0", to_version: "2.0.0" } } });
+
+  it.each(["corrected", "withdrawn", "under_review"])("never recommends a %s historical Allow as current", async state => {
+    const from = exactScan("1.0.0");
+    const target = exactScan("2.0.0");
+    getPublishedVersionScanProduct.mockResolvedValueOnce({ scan: from, findings: [{ rule_id: "old" }] }).mockResolvedValueOnce({
+      scan: { ...target, assessment_current: false, report_notice: { scan_id: target.id, extension_id: target.extension_id, version: target.version, artifact_sha256: target.artifact_sha256, state, public_note: "Fixture correction.", private_field: "fixture-private-note" } },
+      findings: [{ rule_id: "new" }]
+    });
+    const body = await (await POST(compareRequest())).json();
+    expect(body.result.structuredContent).toMatchObject({
+      from: { scan_id: from.id, assessment_state: "current" }, to: { scan_id: target.id, decision: "allow", assessment_state: state, assessment_current: false, report_notice: { state, public_note: "Fixture correction." }, artifact_sha256: target.artifact_sha256 },
+      evidence_comparable: true, changes: { assessment_state: true, added_finding_ids: ["new"], removed_finding_ids: ["old"] }, recommendation: "needs human review"
+    });
+    expect(JSON.stringify(body)).not.toContain("fixture-private-note");
+    expect(body.result.structuredContent.to.report_url).toContain("/versions/2.0.0/scans/" + target.id);
+  });
+
+  it.each([
+    ["baseline notice unavailable", { report_notice_availability: "unavailable" }, {}, "needs human review"],
+    ["candidate incomplete", {}, { analysis_status: "incomplete" }, "needs human review"],
+    ["candidate notice unavailable", {}, { report_notice_availability: "unavailable" }, "needs human review"],
+    ["candidate gate fails", {}, { fixture_gate_fail: true }, "needs human review"],
+    ["current candidate blocked", {}, { decision: "block" }, "do not recommend"],
+    ["both current and gate passes", {}, {}, "safe to recommend"],
+  ] as Array<[string, Record<string, unknown>, Record<string, unknown>, string]>)("uses current evidence and exact gate rather than historical decision alone: %s", async (_label, baseline, candidate, recommendation) => {
+    getPublishedVersionScanProduct.mockResolvedValueOnce({ scan: { ...exactScan("1.0.0"), ...baseline }, findings: [] })
+      .mockResolvedValueOnce({ scan: { ...exactScan("2.0.0"), ...candidate }, findings: [] });
+    const payload = (await (await POST(compareRequest())).json()).result.structuredContent;
+    expect(payload.recommendation).toBe(recommendation);
+    if (candidate.analysis_status === "incomplete") expect(payload).toMatchObject({ evidence_comparable: false, changes: { added_finding_ids: null, removed_finding_ids: null }, to: { analysis_state: "incomplete" } });
   });
 
   it("requires the configured early-access bearer token", async () => {
