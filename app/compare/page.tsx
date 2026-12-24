@@ -40,6 +40,8 @@ type Product = {
 type CompareResult = {
   comparable?: boolean;
   reason?: string;
+  recommendation?: string;
+  note?: string;
   from?: Record<string, unknown>;
   to?: Record<string, unknown>;
   attribution?: Record<string, unknown>;
@@ -343,6 +345,8 @@ function ComparisonResult({ extensionId, name, baseline, current, result }: { ex
   const dependencies = object(changes.dependencies);
   const files = object(changes.files);
   const comparable = result.comparable === true;
+  const verifiedCandidate = result.recommendation === "safe to recommend" || result.recommendation === "do not recommend";
+  const historical = !comparable || !verifiedCandidate || from.assessment_state !== "notice_clear" || to.assessment_state !== "notice_clear";
   const release = comparable ? readExactReleaseIntent(new URLSearchParams({
     extension: extensionId,
     version: current,
@@ -357,15 +361,18 @@ function ComparisonResult({ extensionId, name, baseline, current, result }: { ex
       </div>
     </div>
     {!comparable ? <div className="comparisonUnavailable productComparisonUnavailable"><AlertTriangle /><div><strong>Not comparable yet</strong><p>{String(result.reason || "Both versions need a completed scan before you can compare them.")}</p></div></div> : null}
+    {comparable && historical ? <div className="comparisonUnavailable productComparisonUnavailable" role="status"><AlertTriangle aria-hidden="true" /><div><strong>Historical evidence only</strong><p>A current attested gate for this exact comparison is not verified. Inspect the exact reports and notices; a historical Allow is not a current approval.</p></div></div> : null}
+    {comparable && !historical && result.recommendation === "do not recommend" ? <div className="comparisonUnavailable productComparisonUnavailable" role="status"><AlertTriangle aria-hidden="true" /><div><strong>{result.recommendation === "do not recommend" ? "Candidate blocked" : "Current recommendation requires review"}</strong><p>{result.note || "Inspect the current exact-release gate and evidence before acting."}</p></div></div> : null}
+    {comparable && !historical && result.recommendation === "safe to recommend" ? <p className="comparisonFootnote" role="status"><strong>Current exact-release gate: allow.</strong> {result.note}</p> : null}
     <div className="releasePair">
-      <ReleaseCard label="Baseline" version={baseline} data={from} extensionId={extensionId} />
+      <ReleaseCard label="Baseline" version={baseline} data={from} extensionId={extensionId} historical />
       <div className="releasePairArrow" aria-hidden="true"><ArrowRight /></div>
-      <ReleaseCard label="Decision release" version={current} data={to} extensionId={extensionId} current />
+      <ReleaseCard label="Decision release" version={current} data={to} extensionId={extensionId} current historical={historical} />
     </div>
     {comparable ? <>
       {!result.attribution?.evidence_changes ? <p className="comparisonFootnote">Scanner provenance is missing or differs. Finding and capability differences are review context; they cannot be attributed to this update.</p> : null}
       <div className="deltaStrip">
-        <Delta label="Decision" value={deltaValue(outcome.decision)} tone={Boolean(object(outcome.decision).changed) ? "attention" : "quiet"} />
+        <Delta label={historical ? "Historical decision" : "Decision"} value={deltaValue(outcome.decision)} tone={Boolean(object(outcome.decision).changed) ? "attention" : "quiet"} />
         <Delta label="Severity" value={deltaValue(outcome.severity)} tone={Boolean(object(outcome.severity).changed) ? "attention" : "quiet"} />
         <Delta label="Coverage" value={deltaValue(outcome.coverage)} tone="quiet" />
         <Delta label="Evidence basis" value={result.attribution?.evidence_changes ? "Same scanner baseline" : result.attribution?.provenance_known === false ? "Scanner provenance unavailable" : "Mixed scanner baseline"} tone={result.attribution?.evidence_changes ? "good" : "attention"} />
@@ -376,15 +383,36 @@ function ComparisonResult({ extensionId, name, baseline, current, result }: { ex
         <DeltaGroup title="Package movement" added={[...array(dependencies.added), ...array(files.added)]} removed={[...array(dependencies.removed), ...array(files.removed)]} changed={array(files.changed)} total={changeCount(dependencies) + changeCount(files)} empty="No dependency or file delta was recorded." />
       </div>
       <p className="comparisonFootnote">{String(result.attribution?.note || "Changes shown are limited to the two packages analyzed.")}</p>
+      {historical && (result.recommendation === "needs human review" || result.recommendation === "do not recommend") ? <p className="comparisonFootnote"><strong>{result.recommendation === "do not recommend" ? "Do not recommend" : "Needs human review"}.</strong> {result.note}</p> : null}
     </> : null}
   </section>;
 }
 
-function ReleaseCard({ label, version, data, extensionId, current = false }: { label: string; version: string; data: Record<string, unknown>; extensionId: string; current?: boolean }) {
+function ReleaseCard({ label, version, data, extensionId, current = false, historical = false }: { label: string; version: string; data: Record<string, unknown>; extensionId: string; current?: boolean; historical?: boolean }) {
   const scanId = typeof data.scan_id === "string" ? data.scan_id : "";
   const href = scanId ? `/extensions/${encodeURIComponent(extensionId)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : `/extensions/${encodeURIComponent(extensionId)}/versions/${encodeURIComponent(version)}`;
-  const decision = String(data.decision || "scan evidence unavailable").replaceAll("_", " ");
-  return <article className={`releaseCard ${current ? "isCurrent" : ""}`}><span>{label}</span><strong>{version}</strong><small>{decision.toUpperCase()}</small><dl><div><dt>Coverage</dt><dd>{data.coverage_percent == null ? "—" : `${String(data.coverage_percent)}%`}</dd></div><div><dt>Findings</dt><dd>{data.findings == null ? "—" : String(data.findings)}</dd></div><div><dt>Files</dt><dd>{data.files == null ? "—" : String(data.files)}</dd></div></dl><Link href={href}>{scanId ? "Open scan report" : "Open version summary"} <ArrowRight /></Link></article>;
+  const decision = scanId ? String(data.decision || "scan evidence unavailable").replaceAll("_", " ") : "scan evidence unavailable";
+  const recorded = Boolean(scanId && (historical || data.assessment_state !== "notice_clear"));
+  const notice = object(data.report_notice);
+  const stateLabel = scanId ? assessmentLabel(data.assessment_state) : "";
+  return <article className={`releaseCard ${current ? "isCurrent" : ""}`}><span>{label}</span><strong>{version}</strong><small>{scanId ? recorded ? "HISTORICAL " : "RECORDED " : ""}{decision.toUpperCase()}</small>
+    {stateLabel ? <p className="gr:text-sm gr:font-semibold gr:text-slate-800 gr:mt-2">{stateLabel}</p> : null}
+    {typeof notice.public_note === "string" && notice.public_note ? <p className="gr:text-sm gr:text-slate-800 gr:mt-1">{notice.public_note}</p> : null}
+    {scanId && data.detail_state !== "complete" ? <p className="gr:text-sm gr:text-slate-800 gr:mt-1">Detailed report evidence unavailable</p> : null}
+    <dl><div><dt>Coverage</dt><dd>{data.coverage_percent == null ? "—" : `${String(data.coverage_percent)}%`}</dd></div><div><dt>Findings</dt><dd>{data.findings == null ? "—" : String(data.findings)}</dd></div><div><dt>Files</dt><dd>{data.files == null ? "—" : String(data.files)}</dd></div></dl><Link href={href}>{scanId ? "Open scan report" : "Open version summary"} <ArrowRight aria-hidden="true" /></Link></article>;
+}
+
+function assessmentLabel(value: unknown) {
+  switch (value) {
+    case "notice_clear": return "No active correction notice";
+    case "under_review": return "Assessment under review";
+    case "corrected": return "Assessment corrected";
+    case "withdrawn": return "Assessment withdrawn";
+    case "not_current": return "Assessment is not current";
+    case "analysis_incomplete": return "Analysis incomplete";
+    case "identity_unverified": return "Artifact identity unverified";
+    default: return "Current assessment status unverified";
+  }
 }
 
 function Delta({ label, value, tone }: { label: string; value: string; tone: "quiet" | "attention" | "good" }) { return <article className={`delta ${tone}`}><span>{label}</span><strong>{value}</strong></article>; }
