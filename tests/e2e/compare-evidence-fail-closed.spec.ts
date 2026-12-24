@@ -1,3 +1,4 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
 const product = {
@@ -62,4 +63,58 @@ test("an unavailable pinned scan links to the version summary, not another exact
   await expect(target.getByText("SCAN EVIDENCE UNAVAILABLE")).toBeVisible();
   await expect(target.getByRole("link", { name: "Open version summary" })).toHaveAttribute("href", "/extensions/example.verified/versions/3.0.0");
   await expect(target.getByRole("link", { name: "Open scan report" })).toHaveCount(0);
+});
+
+test("corrected exact Allow stays historical and exposes the notice in an accessible mobile comparison", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/extensions/example.verified", (route) => route.fulfill({ json: product }));
+  await page.route("**/api/extensions/example.verified/compare?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("fromScanId")).toBe("exact-baseline");
+    expect(query.get("toScanId")).toBe("exact-corrected");
+    return route.fulfill({ json: {
+      comparable: true, from: { scan_id: "exact-baseline", decision: "allow", assessment_state: "notice_clear", assessment_current: true, detail_state: "complete" },
+      to: { scan_id: "exact-corrected", decision: "allow", assessment_state: "corrected", assessment_current: false, detail_state: "complete", report_notice: { state: "corrected", public_note: "Synthetic correction: prior verdict withdrawn." } },
+      changes: { outcome: { decision: { from: "allow", to: "allow", changed: false } } },
+      attribution: { evidence_changes: true, provenance_known: true, note: "Fixture scanner provenance." },
+      recommendation: "needs human review", note: "Historical evidence is not a current approval.",
+    } });
+  });
+  await page.goto("/compare?extension=example.verified&from=2.0.0&fromScanId=exact-baseline&to=3.0.0&toScanId=exact-corrected");
+  await page.getByRole("button", { name: "Compare releases", exact: true }).click();
+  const result = page.locator(".comparisonResult");
+  await expect(result.getByRole("status")).toContainText("Historical evidence only");
+  const baseline = result.locator(".releaseCard").filter({ hasText: "Baseline" });
+  await expect(baseline.getByText("No active correction notice", { exact: true })).toBeVisible();
+  const target = result.locator(".releaseCard").filter({ hasText: "Decision release" });
+  await expect(target.getByText("HISTORICAL ALLOW", { exact: true })).toBeVisible();
+  await expect(target.getByText("Assessment corrected", { exact: true })).toBeVisible();
+  await expect(target.getByText("Synthetic correction: prior verdict withdrawn.")).toBeVisible();
+  await expect(target.getByText("ALLOW", { exact: true })).toHaveCount(0);
+  await expect(target.getByRole("link", { name: "Open scan report" })).toHaveAttribute("href", "/extensions/example.verified/versions/3.0.0/scans/exact-corrected");
+  await expect(result.getByText("Needs human review.")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  const accessibility = await new AxeBuilder({ page }).include(".comparisonResult").withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(accessibility.violations.filter(violation => violation.impact === "serious" || violation.impact === "critical")).toEqual([]);
+});
+
+test("summary-only exact report displays unavailable details rather than false zero counts or removal delta", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/extensions/example.verified", route => route.fulfill({ json: product }));
+  await page.route("**/api/extensions/example.verified/compare?*", route => route.fulfill({ json: {
+    comparable: false, reason: "At least one exact scan has only summary or unverified detail. File, finding and dependency differences are unavailable.",
+    from: { scan_id: "full", decision: "allow", assessment_state: "notice_clear", detail_state: "complete", findings: 1, files: 10 },
+    to: { scan_id: "compact", decision: "allow", assessment_state: "notice_clear", detail_state: "summary_only", findings: null, files: null, dependencies: null },
+    recommendation: "needs human review",
+  } }));
+  await page.goto("/compare?extension=example.verified&from=2.0.0&to=3.0.0&toScanId=compact");
+  await page.getByRole("button", { name: "Compare releases", exact: true }).click();
+  const result = page.locator(".comparisonResult");
+  await expect(result.getByText("Not comparable yet")).toBeVisible();
+  const target = result.locator(".releaseCard").filter({ hasText: "Decision release" });
+  await expect(target.getByText("HISTORICAL ALLOW", { exact: true })).toBeVisible();
+  await expect(target.getByText("Detailed report evidence unavailable")).toBeVisible();
+  await expect(target.getByRole("link", { name: "Open scan report" })).toHaveAttribute("href", "/extensions/example.verified/versions/3.0.0/scans/compact");
+  await expect(target.locator("dd").filter({ hasText: "—" })).toHaveCount(3);
+  await expect(result.locator(".deltaStrip")).toHaveCount(0);
 });
