@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareScanEvidence, evidenceAttribution, summarizeScan } from "@/lib/extensionComparison";
+import { compareAssessmentRecommendation, compareScanEvidence, evidenceAttribution, summarizeAssessment, summarizeScan } from "@/lib/extensionComparison";
 
 describe("immutable scan comparison", () => {
   const baseline = {
@@ -8,6 +8,37 @@ describe("immutable scan comparison", () => {
     files: [{ path: "extension.js", sha256: "old", size_bytes: 10, kind: "file" }],
     dependencies: [{ name: "left-pad", version: "1.0.0", relationship: "runtime", advisories: [] }],
   };
+
+  const currentScan = { id: "fixture-scan", extension_id: "publisher.extension", version: "2.0.0", analysis_status: "complete", artifact_sha256: "b".repeat(64), decision: "allow", report_notice_availability: "available", assessment_current: true, report_notice: null };
+  const notice = { scan_id: currentScan.id, extension_id: currentScan.extension_id, version: currentScan.version, artifact_sha256: currentScan.artifact_sha256, public_note: "Synthetic notice.", revision: 1 };
+
+  it.each(["corrected", "withdrawn", "under_review"])("keeps a %s historical Allow distinct from current recommendation", state => {
+    const scan = { ...currentScan, assessment_current: false, report_notice: { ...notice, state, private_field: "fixture-not-public" } };
+    const summary = summarizeScan("2.0.0", { ...baseline, scan });
+    expect(summary).toMatchObject({ scan_id: currentScan.id, decision: "allow", artifact_sha256: currentScan.artifact_sha256, assessment_state: state, assessment_current: false, report_notice: { state, public_note: "Synthetic notice." } });
+    expect(JSON.stringify(summary)).not.toContain("fixture-not-public");
+    const from = { ...summarizeAssessment(currentScan), decision: "allow" };
+    expect(compareAssessmentRecommendation(from, summary, true).recommendation).toBe("needs human review");
+    expect(compareAssessmentRecommendation(summary, from, true).recommendation).toBe("needs human review");
+  });
+
+  it("withholds unrelated notice details and fails closed on missing, mismatched, or incomplete state", () => {
+    expect(summarizeAssessment({ ...currentScan, report_notice_availability: "unavailable" })).toMatchObject({ assessment_state: "notice_unverified", assessment_current: null });
+    expect(summarizeAssessment({ ...currentScan, report_notice: { ...notice, scan_id: "other-scan", state: "corrected", public_note: "unrelated note" } })).toMatchObject({ assessment_state: "notice_unverified", report_notice: null, report_notice_availability: "unavailable" });
+    expect(summarizeAssessment({ ...currentScan, report_notice: undefined })).toMatchObject({ assessment_state: "notice_unverified" });
+    expect(summarizeAssessment({ ...currentScan, analysis_status: "incomplete" })).toMatchObject({ assessment_state: "analysis_incomplete", assessment_current: false });
+    expect(summarizeAssessment({ ...currentScan, artifact_sha256: "" })).toMatchObject({ assessment_state: "identity_unverified" });
+  });
+
+  it("requires current evidence on both sides and the exact candidate gate, with a current block remaining a block", () => {
+    const current = { ...summarizeAssessment(currentScan), decision: "allow" };
+    const resolved = { ...summarizeAssessment({ ...currentScan, report_notice: { ...notice, state: "resolved" } }), decision: "allow" };
+    expect(resolved.assessment_state).toBe("current");
+    expect(compareAssessmentRecommendation(current, resolved, true).recommendation).toBe("safe to recommend");
+    expect(compareAssessmentRecommendation(current, resolved, false).recommendation).toBe("needs human review");
+    expect(compareAssessmentRecommendation(current, { ...resolved, decision: "block" }, false).recommendation).toBe("do not recommend");
+    expect(compareAssessmentRecommendation(current, { ...resolved, decision: "review" }, true).recommendation).toBe("needs human review");
+  });
 
   it("reports added and removed evidence against exact scan ids", () => {
     const target = {
