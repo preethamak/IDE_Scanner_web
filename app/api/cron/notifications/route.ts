@@ -27,12 +27,10 @@ import { cloudflareNotificationProvider, cloudflareNotificationRequest } from "@
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function isD1DailyReadLimitError(error: unknown): boolean {
-  const code = error && typeof error === "object" && "code" in error
-    ? String((error as { code?: unknown }).code || "")
-    : "";
-  const message = error instanceof Error ? error.message : String(error || "");
-  return code === "7500" || /daily row[- ]read limit|free tier daily row reads|d1.*row[- ]read/i.test(`${code} ${message}`);
+function d1ErrorMessage(error: unknown): string {
+  return error && typeof error === "object" && "message" in error
+    ? String(error.message || "")
+    : String(error || "");
 }
 
 function secondsUntilUtcReset(): string {
@@ -59,7 +57,15 @@ export async function POST(request: Request) {
         cloudflareNotificationRequest(cloudflareNotificationProvider(kind, target, payload), target, payload));
       return NextResponse.json({ ...delivery, skipped: 0, queued_digests: digest.queued, storage: "cloudflare_d1" });
     } catch (error) {
-      if (isD1DailyReadLimitError(error)) {
+      const message = d1ErrorMessage(error);
+      // D1 uses 7500 for both exhausted read quotas and a full database.
+      if (/exceeded maximum (?:db|database) size|(?:database|storage) size limit/i.test(message)) {
+        return NextResponse.json(
+          { error: "Notification storage capacity exceeded.", code: "storage_capacity_exceeded" },
+          { status: 503 },
+        );
+      }
+      if (/daily row[- ]read limit|free tier daily row reads/i.test(message)) {
         const retryAfter = secondsUntilUtcReset();
         return NextResponse.json(
           { status: "deferred", reason: "D1 daily row-read limit; retry after the UTC reset.", retry_after_seconds: Number(retryAfter) },
