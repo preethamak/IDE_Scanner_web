@@ -56,8 +56,20 @@ export default function ExtensionSearch({ initialQuery = "", onSelect, submitLab
   const profileHref = (item: DiscoveryResult) => item.registry === "openvsx"
     ? `/extensions/open-vsx/${encodeURIComponent(item.extension_id)}`
     : `/extensions/${encodeURIComponent(item.extension_id)}`;
-  const open = (item: DiscoveryResult) => onSelect && (allowOpenVsxSelection || item.registry !== "openvsx") ? <button type="button" onClick={() => onSelect(item)}>Choose release <ArrowRight size={15}/></button> : <Link className="discoveryProfileLink" href={profileHref(item)} aria-label={`Open ${item.display_name} extension profile`}>Open profile <ArrowRight size={15}/></Link>;
   const exact = data?.exact_matches || (data?.exact_match ? [data.exact_match] : []);
+  const allResults = [...exact, ...(data?.matching_extensions || []), ...(data?.related_extensions || [])];
+  const nameCounts = new Map<string, number>();
+  for (const item of allResults) {
+    const key = item.display_name.trim().toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  }
+  const actionIdentity = (item: DiscoveryResult) => `${item.display_name} (${item.extension_id}), ${marketplaceLabel(item.registry)}${item.version ? `, listed version ${item.version}` : ""}`;
+  const profileLabel = (item: DiscoveryResult) => (nameCounts.get(item.display_name.trim().toLowerCase()) || 0) > 1
+    ? `Open profile: ${actionIdentity(item)}` : `Open ${item.display_name} extension profile`;
+  const open = (item: DiscoveryResult) => onSelect && (allowOpenVsxSelection || item.registry !== "openvsx") ? <button type="button" aria-label={`Choose release: ${actionIdentity(item)}`} onClick={() => onSelect(item)}>Choose release <ArrowRight size={15} aria-hidden="true"/></button> : <Link className="discoveryProfileLink" href={profileHref(item)} aria-label={profileLabel(item)}>Open profile <ArrowRight size={15} aria-hidden="true"/></Link>;
+  const resultCount = exact.length + (data?.matching_extensions?.length || 0) + (data?.related_extensions?.length || 0);
+  const publisherCount = data?.matching_publishers?.length || 0;
+  const resultStatus = loading ? "Searching the Extension Registry…" : data ? `Search complete for ${data.query}. ${resultCount} extension ${resultCount === 1 ? "result" : "results"}${publisherCount ? ` and ${publisherCount} publisher ${publisherCount === 1 ? "match" : "matches"}` : ""}.${data.unavailable_registries?.length ? ` Search could not reach ${data.unavailable_registries.map(marketplaceLabel).join(" or ")}.` : ""}` : "";
   return <div className={themed ? "themedSearch" : `extensionSearch ${compact ? "compact" : ""}`}>
     <form action="/registry" method="get" onSubmit={(event) => { event.preventDefault(); void search(); }}>
       <Search size={18}/><input name="q" value={query} onChange={(event) => { setQuery(event.target.value); if (error) setError(""); }} placeholder={placeholder} aria-label="Find an extension" aria-invalid={Boolean(error)}/>
@@ -68,11 +80,11 @@ export default function ExtensionSearch({ initialQuery = "", onSelect, submitLab
       setRegistry(provider);
       if (query.trim()) void search(query, provider);
     }}><option value="">Both marketplaces</option><option value="vs-marketplace">VS Marketplace</option><option value="openvsx">Open VSX</option></select></label>
-    {loading ? <p className="discoveryLoading" role="status" aria-label="Searching the Extension Registry…">Searching the Extension Registry…</p> : null}
+    <p className={loading ? "discoveryLoading" : "gr:sr-only"} role="status" aria-label={loading ? "Searching the Extension Registry…" : undefined} aria-live="polite" aria-atomic="true">{resultStatus}</p>
     {error ? <p className="discoveryError" role="alert">{error}</p> : null}
-    {data ? <div className="discoveryResults" aria-live="polite">
+    {data ? <div className="discoveryResults">
       {data.matching_publishers?.length ? <section className="publisherMatches"><span>Publisher</span>{data.matching_publishers.map((publisher) => <Link key={`${publisher.registry}-${publisher.publisher}`} href={`/publishers/${encodeURIComponent(publisher.publisher)}`}><UsersRound/><div><strong>{publisher.display_name}{publisher.verified ? <BadgeCheck aria-label="Verified Marketplace publisher"/> : null}</strong><small>@{publisher.publisher} · View published extensions</small></div><ArrowRight/></Link>)}</section> : null}
-      {data.unavailable_registries?.length ? <p role="status">Search couldn’t reach {data.unavailable_registries.map(marketplaceLabel).join(" or ")}. Results below are from the available source.</p> : null}
+      {data.unavailable_registries?.length ? <p>Search couldn’t reach {data.unavailable_registries.map(marketplaceLabel).join(" or ")}. Results below are from the available source.</p> : null}
       {exact.length ? <ResultGroup label={exact[0].match_reason === "exact_identity" ? "Exact identity match" : "Exact extension name"} items={exact} action={open}/> : null}
       {data.matching_extensions.length ? <ResultGroup label="Matching extensions" items={data.matching_extensions} action={open}/> : null}
       {data.related_extensions.length ? <ResultGroup label="Related extensions" items={data.related_extensions} action={open}/> : null}
