@@ -1,4 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { GET } from "@/app/api/status/route";
+
+const { getSnapshot } = vi.hoisted(() => ({ getSnapshot: vi.fn() }));
+vi.mock("next/cache", () => ({ unstable_cache: (fn: unknown) => fn }));
+vi.mock("@/lib/deepScanHealth", () => ({ getDeepScanHealth: async () => ({ accepting_requests: false, status: "storage_unavailable", last_seen_at: null }) }));
+vi.mock("@/lib/cloudflareDeepScan", () => ({ cloudflarePrivateAvailable: () => false }));
+vi.mock("@/lib/supabase", () => ({ serviceDb: () => { throw new Error("database unavailable"); } }));
+vi.mock("@/lib/cloudflareRegistry", () => ({ getCloudflareRegistryPublication: vi.fn() }));
+vi.mock("@/lib/cloudflarePrivate", () => ({ privateDb: vi.fn() }));
+vi.mock("@/lib/publicRegistrySnapshot", () => ({ getPublicRegistrySnapshot: getSnapshot }));
 import { evaluatePublicStatus } from "@/lib/publicStatus";
 const ready = {
   accepting_requests: true,
@@ -69,7 +79,7 @@ describe("public product status", () => {
     expect(value.overall).toBe("degraded");
   });
 
-  it("uses the active Cloudflare registry publication timestamp for freshness", () => {
+  it("uses the index timestamp without implying report freshness", () => {
     const value = evaluatePublicStatus({
       runner: ready,
       newestRegistryRefresh: "2026-08-07T10:00:00.000Z",
@@ -80,7 +90,48 @@ describe("public product status", () => {
     });
     expect(value.services.find((item) => item.id === "registry")).toMatchObject({
       state: "operational",
-      detail: "Last successful refresh 1 hr ago.",
+      detail: "Last registry index refresh 1 hr ago.",
     });
+  });
+});
+
+describe("public status API with mirror fallback", () => {
+  it("does not infer source freshness from a newly generated mirror of old scans", async () => {
+    getSnapshot.mockResolvedValueOnce({
+      generated_at: new Date().toISOString(),
+      metrics: { freshness: { "vs-marketplace": null, openvsx: null } },
+      inventory: { totals: { lastScannedAt: "2026-09-30T14:00:00.000Z" } },
+    });
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const status = await response.json();
+    expect(status.services.find((item: { id: string }) => item.id === "registry")).toMatchObject({
+      state: "unknown",
+      detail: "No registry source refresh timestamp is available.",
+    });
+    expect(status.services.find((item: { id: string }) => item.id === "analysis")).toMatchObject({
+      name: "Scan execution",
+      state: "unknown",
+      detail: "No recent scan sample is available.",
+    });
+  });
+
+  it("keeps a current source index separate from analysis completion", async () => {
+    const now = new Date().toISOString();
+    getSnapshot.mockResolvedValueOnce({
+      generated_at: now,
+      metrics: { freshness: { "vs-marketplace": now, openvsx: null } },
+      inventory: { totals: { lastScannedAt: "2026-09-30T14:00:00.000Z" } },
+    });
+    const status = await (await GET()).json();
+    expect(status.services.find((item: { id: string }) => item.id === "registry")).toMatchObject({
+      state: "operational",
+      description: "Marketplace discovery and registry index refresh; not report age.",
+    });
+    expect(status.services.find((item: { id: string }) => item.id === "analysis")).toMatchObject({
+      state: "unknown",
+      description: "Observed scan outcomes during the last 24 hours; not published-report freshness.",
+    });
+    expect(status.overall).not.toBe("operational");
   });
 });
