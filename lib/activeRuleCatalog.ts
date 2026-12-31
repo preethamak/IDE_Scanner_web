@@ -128,14 +128,14 @@ async function getCloudflareActiveRuleCatalog(): Promise<CloudflareCatalog> {
       FROM app_scan_publication_release_reports m
       JOIN app_scan_reports r ON r.scan_id=m.scan_id
         AND lower(r.extension_id)=lower(m.extension_id)
-        AND r.version=m.version AND r.artifact_sha256=m.artifact_sha256
+        AND r.version=m.version AND lower(r.artifact_sha256)=lower(m.artifact_sha256)
       JOIN app_scan_jobs j ON j.id=r.job_id
       JOIN app_scan_publication_releases a ON a.id=m.release_id AND a.active=1
       WHERE m.release_id=? AND m.scan_id>?
         AND j.scan_purpose IN ('public_intelligence','benchmark')
       ORDER BY m.scan_id LIMIT ?
     `).bind(releaseId, cursor, limit).all<Record<string, unknown>>();
-    if (page.success === false || !Array.isArray(page.results) || page.results.length !== limit) return invalidCloudflareCatalog();
+    if (page.success !== true || !Array.isArray(page.results) || page.results.length !== limit) return invalidCloudflareCatalog();
 
     // Validate the whole page before any payload hydration. D1 uses binary
     // ordering for this index; compare UTF-8 bytes rather than locale sort.
@@ -185,18 +185,23 @@ async function getCloudflareActiveRuleCatalog(): Promise<CloudflareCatalog> {
 }
 
 function matchesReportIdentity(detail: Record<string, unknown>, member: Record<string, unknown>): boolean {
-  const identity = objectValue(detail.artifact_identity);
-  // Canonical callbacks admit either field spelling, but both present
-  // fields must agree with the membership's exact release and artifact.
-  const extension = String(member.extension_id).toLowerCase();
-  const version = String(member.version);
-  const digest = String(member.artifact_sha256).toLowerCase();
-  const ids = [text(detail.extension_id), text(identity.extension_id)].filter(Boolean);
-  const versions = [text(detail.version), text(identity.version)].filter(Boolean);
-  const digests = [text(detail.artifact_sha256), text(identity.sha256)].filter(Boolean);
-  return ids.length > 0 && ids.every(id => id.toLowerCase() === extension)
-    && versions.length > 0 && versions.every(value => value === version)
-    && digests.length > 0 && digests.every(value => value.toLowerCase() === digest);
+  const rawIdentity = detail.artifact_identity;
+  if (rawIdentity !== undefined && (!rawIdentity || typeof rawIdentity !== "object" || Array.isArray(rawIdentity))) return false;
+  const identity = objectValue(rawIdentity);
+  // Canonical callbacks admit either field spelling, but every explicitly
+  // supplied identity field must be a valid string and agree. Do not ignore
+  // a malformed alias because another alias happens to match.
+  return matchIdentityFields([detail.extension_id, identity.extension_id], String(member.extension_id), true)
+    && matchIdentityFields([detail.version, identity.version], String(member.version), false)
+    && matchIdentityFields([detail.artifact_sha256, identity.sha256], String(member.artifact_sha256), true);
+}
+
+function matchIdentityFields(values: unknown[], expected: string, ignoreCase: boolean): boolean {
+  const supplied = values.filter(value => value !== undefined);
+  const normalize = (value: string) => ignoreCase ? value.toLowerCase() : value;
+  return supplied.length > 0 && supplied.every(value =>
+    typeof value === "string" && Boolean(value.trim()) && normalize(value.trim()) === normalize(expected),
+  );
 }
 
 async function countMatches(db: PrivateDatabase, releaseId: string, expected: number): Promise<boolean> {
