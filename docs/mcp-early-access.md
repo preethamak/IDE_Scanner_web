@@ -13,6 +13,7 @@ workspace data, or grants access beyond the signed-in user’s memberships.
 | `find_reputable_alternatives` | Find up to five analyzed alternatives when a candidate needs review or is blocked. |
 | `search_vscode_extensions` | Resolve a marketplace query to an exact `publisher.name` identifier. |
 | `get_extension_release` | Retrieve catalog and evidence for an exact published extension release. |
+| `get_extension_release_evidence` | Read an exact-release evidence receipt with artifact identity, coverage, decision, and related extensions. |
 | `compare_extension_releases` | Compare two exact releases before approving an update, including evidence and artifact changes. |
 | `list_published_extension_scans` / `get_extension_scan_history` | Research published analysis coverage without treating absence as approval. |
 | `get_guardrails_analysis_rules` / `get_guardrails_service_status` | Explain the active rules and confirm public service availability. |
@@ -21,6 +22,7 @@ workspace data, or grants access beyond the signed-in user’s memberships.
 | `get_workspace_extension_inventory` | Read observed extension inventory, versions, and monitoring state. |
 | `get_workspace_monitoring` | Read watchlists, release events, alerts, and monitoring status. |
 | `get_workspace_policies` | Read policy rules and monitoring preferences. |
+| `get_workspace_policy_bundle` | Read the artifact-bound, deny-by-default deployment policy for workspace decisions. |
 | `get_workspace_capability_policy` | Read the deny-by-default capability policy and evaluated enforcement export. |
 | `get_workspace_decision_history` / `get_workspace_audit_history` | Read decision evidence and audit history. |
 
