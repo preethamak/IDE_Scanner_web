@@ -46,6 +46,56 @@ test("unavailable Deep Scan runner has an explicit non-submitting state", async 
   await expect(page.getByText("Deep Scan is temporarily unavailable. No scan job was created.")).toBeVisible();
 });
 
+for (const httpStatus of [200, 503]) {
+  test(`storage-unavailable health blocks new Deep Scan requests (HTTP ${httpStatus})`, async ({ page }) => {
+    let submitted = 0;
+    await page.route("**/api/deep-scans/health", (route) => route.fulfill({
+      status: httpStatus, contentType: "application/json",
+      body: JSON.stringify({ accepting_requests: false, status: "storage_unavailable" }),
+    }));
+    await page.route("**/api/deep-scans?extension_id=e2e.guest-scan&version=1.0.0", (route) => route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ guest_trial_available: true, guest_trial_remaining: 5, guest_trial_limit: 5 }),
+    }));
+    await page.route("**/api/deep-scans", (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      submitted++;
+      return route.abort();
+    });
+    await page.goto("/extensions/e2e.guest-scan");
+    await expect(page.getByRole("button", { name: "Deep Scan storage unavailable" })).toBeDisabled();
+    await expect(page.getByText("Scan storage is temporarily unavailable. New scans are paused and progress may be delayed.")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Try 5 free scans/i })).toHaveCount(0);
+    expect(submitted).toBe(0);
+  });
+}
+
+test("a typed queue capacity failure does not report an accepted guest scan or retry automatically", async ({ page }) => {
+  let submitted = 0;
+  await page.route("**/api/deep-scans/health", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ accepting_requests: true, status: "ready" }),
+  }));
+  await page.route("**/api/deep-scans?extension_id=e2e.guest-scan&version=1.0.0", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ guest_trial_available: true, guest_trial_remaining: 5, guest_trial_limit: 5 }),
+  }));
+  await page.route("**/api/deep-scans", (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    submitted++;
+    return route.fulfill({
+      status: 507, contentType: "application/json",
+      body: JSON.stringify({ code: "scan_storage_capacity_exceeded", error: "Scan storage is at capacity; operator intervention is required." }),
+    });
+  });
+  await page.goto("/extensions/e2e.guest-scan");
+  await page.getByRole("button", { name: /Try 5 free scans/i }).click();
+  await expect(page.getByRole("button", { name: "Deep Scan storage unavailable" })).toBeDisabled();
+  await expect(page.getByText("Scan storage is at capacity; operator intervention is required.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Queued" })).toHaveCount(0);
+  expect(submitted).toBe(1);
+});
+
 test("a guest Deep Scan follows the exact release through completion to its report", async ({ page }) => {
   const reportPath = "/extensions/e2e.guest-scan/versions/1.0.0/scans/0975989d-c11f-4830-9bfb-082e732fad1a";
   let submittedPayload: Record<string, unknown> | undefined;
