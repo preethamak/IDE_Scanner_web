@@ -43,15 +43,16 @@ test("first ten may be reviewable, not a daily estimate or authorization", () =>
   delete input.remaining90;
   const result = reviewPilotBudget(input);
   assert.equal(result.status, "phase-one-only");
-  assert.equal(result.maxPilotShapedReportsToday, 0);
-  assert.equal(result.phaseTwoReviewable, true);
+  assert.equal(result.maxPilotShapedReportsAsOfSnapshot, 0);
+  assert.equal(result.phaseTwoModelReviewable, true);
   assert.equal(result.phaseTwoModelReports, 90);
   assert.equal(result.activationAuthorized, false);
+  assert.equal(result.currentHeadroomVerified, false);
 });
 test("both separately measured phases include other account activity and choose worst rounded cost", () => {
   const result = reviewPilotBudget(fixture());
   assert.equal(result.status, "two-phase-model");
-  assert.equal(result.maxPilotShapedReportsToday, 1000);
+  assert.equal(result.maxPilotShapedReportsAsOfSnapshot, 1000);
   assert.equal(result.dimensions.doRequests.unitsPerReport, 23); // ceil(226/10)
   assert.equal(result.dimensions.rowsRead.unitsPerReport, 103); // ceil(9200/90)
   assert.equal(result.dimensions.rowsWritten.unitsPerReport, 34); // ceil(3000/90)
@@ -60,6 +61,26 @@ test("both separately measured phases include other account activity and choose 
   assert.equal(result.dimensions.storageBytes.unitsPerReport, 200000);
   assert.deepEqual(result.limitingDimensions, ["initial_wave_cap"]);
   assert.equal(result.activationAuthorized, false);
+  assert.equal(result.currentHeadroomVerified, false);
+});
+test("retrospective UTC-day measurements are explicitly not current headroom or approval", () => {
+  const input = fixture();
+  for (const phase of [input.first10, input.remaining90]) {
+    for (const snapshot of [phase.before, phase.after]) snapshot.at = snapshot.at.replace("2026-12-30", "2025-01-02");
+  }
+  const result = reviewPilotBudget(input);
+  assert.equal(result.status, "two-phase-model");
+  assert.equal(result.utcQuotaDay, "2025-01-02");
+  assert.equal(result.asOf, "2025-01-02T09:40:00.000Z");
+  assert.equal(result.maxPilotShapedReportsAsOfSnapshot, 1000);
+  assert.equal(result.activationAuthorized, false);
+  assert.equal(result.currentHeadroomVerified, false);
+  assert.equal(Object.hasOwn(result, "maxPilotShapedReportsToday"), false);
+  delete input.remaining90;
+  const preliminary = reviewPilotBudget(input);
+  assert.equal(preliminary.phaseTwoModelReviewable, true);
+  assert.equal(preliminary.currentHeadroomVerified, false);
+  assert.equal(Object.hasOwn(preliminary, "phaseTwoReviewable"), false);
 });
 test("daily account usage, rest-of-day baseline and separate reserve bound the batch", () => {
   const input = fixture();
@@ -69,7 +90,7 @@ test("daily account usage, rest-of-day baseline and separate reserve bound the b
   const result = reviewPilotBudget(input);
   const remaining = 5000 - input.remaining90.after.account.rowsWritten - 200 - 1000;
   assert.equal(result.dimensions.rowsWritten.remaining, remaining);
-  assert.equal(result.maxPilotShapedReportsToday, Math.floor(remaining / 34));
+  assert.equal(result.maxPilotShapedReportsAsOfSnapshot, Math.floor(remaining / 34));
   assert.deepEqual(result.limitingDimensions, ["rowsWritten"]);
 });
 test("shared Worker usage can force zero even with available DO quota", () => {
@@ -79,7 +100,7 @@ test("shared Worker usage can force zero even with available DO quota", () => {
   input.remainingBaseline.workerRequests = 100;
   const result = reviewPilotBudget(input);
   assert.equal(result.status, "two-phase-model");
-  assert.equal(result.maxPilotShapedReportsToday, 0);
+  assert.equal(result.maxPilotShapedReportsAsOfSnapshot, 0);
   assert.deepEqual(result.limitingDimensions, ["workerRequests"]);
 });
 test("exact physical sizes incl controller protect account and hottest object even if provider storage is lower", () => {
@@ -99,7 +120,7 @@ test("exact physical sizes incl controller protect account and hottest object ev
     physical + input.remaining90.after.account.storageBytes - input.remaining90.after.namespace.storageBytes);
   assert.equal(result.dimensions.shardBytes.used, 18_000_000);
   assert.equal(result.dimensions.shardBytes.unitsPerReport, rate);
-  assert.equal(result.maxPilotShapedReportsToday, Math.floor(6_000_000 / rate));
+  assert.equal(result.maxPilotShapedReportsAsOfSnapshot, Math.floor(6_000_000 / rate));
   assert.deepEqual(result.limitingDimensions, ["shardBytes"]);
 });
 test("cold/account storage consumes independent storage budget", () => {
@@ -109,7 +130,7 @@ test("cold/account storage consumes independent storage budget", () => {
   }
   const result = reviewPilotBudget(input);
   assert.equal(result.status, "two-phase-model");
-  assert.ok(result.maxPilotShapedReportsToday < 10);
+  assert.ok(result.maxPilotShapedReportsAsOfSnapshot < 10);
   assert.deepEqual(result.limitingDimensions, ["storageBytes"]);
 });
 const invalidCases = [
@@ -154,9 +175,10 @@ for (const [name, corrupt] of invalidCases) {
     corrupt(input);
     const result = reviewPilotBudget(input);
     assert.equal(result.status, "blocked");
-    assert.equal(result.maxPilotShapedReportsToday, 0);
-    assert.equal(result.phaseTwoReviewable, false);
+    assert.equal(result.maxPilotShapedReportsAsOfSnapshot, 0);
+    assert.equal(result.phaseTwoModelReviewable, false);
     assert.equal(result.activationAuthorized, false);
+    assert.equal(result.currentHeadroomVerified, false);
   });
 }
 
@@ -169,10 +191,10 @@ test("offline CLI consumes JSON from stdin and exits nonzero on unknown evidence
   const run = input => spawnSync(process.execPath, [cli], { input, encoding: "utf8" });
   const okay = run(JSON.stringify(fixture()));
   assert.equal(okay.status, 0, okay.stderr);
-  assert.equal(JSON.parse(okay.stdout).maxPilotShapedReportsToday, 1000);
+  assert.equal(JSON.parse(okay.stdout).maxPilotShapedReportsAsOfSnapshot, 1000);
   const missing = run("{}");
   assert.equal(missing.status, 1, missing.stderr);
-  assert.equal(JSON.parse(missing.stdout).maxPilotShapedReportsToday, 0);
+  assert.equal(JSON.parse(missing.stdout).maxPilotShapedReportsAsOfSnapshot, 0);
   const large = run("x".repeat(128 * 1024 + 1));
   assert.equal(large.status, 1, large.stderr);
   assert.equal(JSON.parse(large.stdout).reason, "oversize-evidence");
