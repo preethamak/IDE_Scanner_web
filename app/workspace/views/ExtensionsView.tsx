@@ -13,6 +13,7 @@ import {
 import { useEffect, useState } from "react";
 import ExtensionSearch from "@/app/ExtensionSearch";
 import { trackProductEvent } from "@/lib/analyticsEvents";
+import { prepareWorkspaceWatch, workspaceWatchReceipt } from "@/lib/workspaceWatchSelection";
 import type {
   MonitoringHealth,
   WatchItem,
@@ -51,6 +52,7 @@ export default function ExtensionsView({
   const [selected, setSelected] = useState<DiscoveryResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [noticeVerified, setNoticeVerified] = useState(false);
 
   useEffect(() => {
     if (initialExtension) {
@@ -62,59 +64,54 @@ export default function ExtensionsView({
   }, [initialExtension]);
 
   async function monitorSelected() {
-    if (!selected) return;
+    if (!selected || !canManage || saving) return;
     setSaving(true);
     setNotice("");
     try {
       const headers = await getAuthHeaders();
       if (!headers.Authorization) throw new Error("Your session expired. Sign in again.");
-      const productResponse = await fetch(
-        `/api/extensions/${encodeURIComponent(selected.extension_id)}`,
-      );
-      const product = await productResponse.json().catch(() => ({}));
-      if (!productResponse.ok) {
-        throw new Error(
-          String(product.error || "This extension could not be prepared for monitoring."),
+      // A selected registry release can be monitored without an analysis
+      // baseline. Do not borrow a latest report from a different release or
+      // turn a failed baseline write into a second, weaker mutation.
+      let watch = prepareWorkspaceWatch(selected);
+      try {
+        const productResponse = await fetch(
+          `/api/extensions/${encodeURIComponent(selected.extension_id)}`,
+          { cache: "no-store" },
         );
+        if (productResponse.ok) {
+          watch = prepareWorkspaceWatch(selected, await productResponse.json());
+        }
+      } catch {
+        // Optional published evidence is unavailable. The explicit registry
+        // and selected version remain sufficient for a metadata-only watch.
       }
-      const scan =
-        product.scan && typeof product.scan === "object"
-          ? (product.scan as Record<string, unknown>)
-          : null;
-      const payload: Record<string, string> = {
-        extension_id: selected.extension_id,
-        version: selected.version,
-      };
-      if (scan?.id) payload.baseline_scan_id = String(scan.id);
-      let response = await fetch(
+      const response = await fetch(
         `/api/teams/${encodeURIComponent(teamId)}/watchlist`,
         {
           method: "POST",
           headers: { ...headers, "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(watch.payload),
         },
       );
-      if (!response.ok && payload.baseline_scan_id) {
-        delete payload.baseline_scan_id;
-        response = await fetch(
-          `/api/teams/${encodeURIComponent(teamId)}/watchlist`,
-          {
-            method: "POST",
-            headers: { ...headers, "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          },
-        );
-      }
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(
           String(body.error || "Could not start monitoring this extension."),
         );
       }
-      setNotice(
-        `${selected.display_name} is now monitored from ${body.baseline_version || selected.version}.`,
-      );
-      if (initialExtension) {
+      const receipt = workspaceWatchReceipt(body, watch);
+      setNoticeVerified(receipt !== "unverified");
+      if (receipt === "established") {
+        setNotice(`${selected.display_name} is now monitored from ${selected.version}. Exact analysis baseline established.`);
+      } else if (receipt === "pending") {
+        setNotice(`${selected.display_name}@${selected.version} is monitored for release metadata. Analysis baseline pending; no scan has been queued.`);
+      } else if (receipt === "existing") {
+        setNotice(`${selected.display_name}@${selected.version} has an existing baseline. No new analysis baseline was attached.`);
+      } else {
+        setNotice("The request returned without exact watch confirmation. Refresh status before trying again.");
+      }
+      if (initialExtension && receipt === "established") {
         trackProductEvent({
           name: "report_monitor_completed",
           source_route: window.location.pathname,
@@ -122,8 +119,9 @@ export default function ExtensionsView({
       }
       setSelected(null);
       setAdding(false);
-      await onRefresh();
+      await onRefresh().catch(() => { /* Receipt already known; do not invite a duplicate write. */ });
     } catch (cause) {
+      setNoticeVerified(false);
       setNotice(cause instanceof Error ? cause.message : "Could not start monitoring this extension.");
     } finally {
       setSaving(false);
@@ -144,7 +142,7 @@ export default function ExtensionsView({
       <PageTitle
         eyebrow="Monitoring"
         title="Extensions under watch."
-        copy="Every baseline stays tied to the exact release your team reviewed."
+        copy="Baselines stay tied to the selected release. A registry observation is not a security verdict."
         action={
           canManage ? (
             <button
@@ -168,8 +166,9 @@ export default function ExtensionsView({
                 Choose an exact extension release.
               </h2>
               <p>
-                GuardRails records the selected release as the baseline and brings
-                the team back only when a later release changes.
+                Monitor the selected VS Marketplace release. If complete, matching
+                published evidence is available, it can establish the analysis baseline;
+                otherwise the watch starts with metadata only.
               </p>
             </div>
             <button
@@ -191,11 +190,11 @@ export default function ExtensionsView({
             <div className={styles.monitorSelection}>
               <div>
                 <strong>{selected.display_name}</strong>
-                <code>{selected.extension_id}@{selected.version}</code>
+                <code>{selected.extension_id}@{selected.version} · {selected.registry === "vs-marketplace" ? "VS Marketplace" : selected.registry === "openvsx" ? "Open VSX" : "Registry unconfirmed"}</code>
               </div>
-              <button disabled={saving} onClick={() => void monitorSelected()}>
+              <button disabled={saving || selected.registry !== "vs-marketplace"} onClick={() => void monitorSelected()}>
                 {saving ? <LoaderCircle className={styles.spin} /> : <CheckCircle2 />}
-                {saving ? "Saving baseline…" : "Start monitoring"}
+                {saving ? "Saving watch…" : "Start monitoring"}
               </button>
             </div>
           ) : null}
@@ -204,7 +203,7 @@ export default function ExtensionsView({
       {notice ? (
         <p
           className={
-            notice.includes("now monitored")
+            noticeVerified
               ? styles.monitorSuccess
               : styles.monitorError
           }
@@ -238,9 +237,9 @@ export default function ExtensionsView({
         </header>
         <div>
           <article>
-            <span>Current baselines</span>
+            <span>Baselines under monitoring</span>
             <strong>{current}</strong>
-            <small>Exact releases ready for comparison</small>
+            <small>Recorded baseline releases, not current scan health</small>
           </article>
           <article>
             <span>Need attention</span>
@@ -277,7 +276,7 @@ export default function ExtensionsView({
               <small>{item.extension_id}</small>
             </div>
             <code>@{item.baseline_version || "Pending"}</code>
-            <span className={styles.statusGood}>
+            <span className={item.monitoring_state === "monitoring" && item.baseline_version ? styles.statusGood : styles.statusWarn}>
               <i />
               {humanize(item.monitoring_state || "baseline pending")}
             </span>
