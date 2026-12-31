@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
@@ -152,6 +152,30 @@ for (const dir of ["migrations", "migrations-registry"]) {
       } finally { db.close(); }
     });
 
+    it("does not confuse structural binding existence with verified provenance", () => {
+      const db = database(dir);
+      try {
+        report(db, "intended");
+        report(db, "unrelated", "b".repeat(64));
+        badge(db, "candidate", { scan: "intended", artifact: digest });
+        db.exec(schema);
+        // A syntactically shaped candidate referencing an existing but different
+        // report still satisfies these foreign keys. No current reader may use it.
+        binding(db, "candidate", {
+          scan_id: "scan-unrelated", target_platform: "invented-platform",
+          artifact_sha256: "c".repeat(64),
+        });
+        const row = db.prepare(`SELECT b.scan_id AS badge_scan, i.scan_id AS candidate_scan,
+          i.artifact_sha256 AS candidate_digest, r.artifact_sha256 AS report_digest
+          FROM app_team_badges b JOIN app_team_badge_release_bindings i ON i.badge_id=b.id
+          JOIN app_scan_reports r ON r.scan_id=i.scan_id`).get();
+        expect(row).toMatchObject({
+          badge_scan: "scan-intended", candidate_scan: "scan-unrelated",
+          candidate_digest: "c".repeat(64), report_digest: "b".repeat(64),
+        });
+      } finally { db.close(); }
+    });
+
     it("retains old deletion semantics and does not let a report-less sidecar survive", () => {
       const db = database(dir);
       try {
@@ -171,6 +195,19 @@ for (const dir of ["migrations", "migrations-registry"]) {
     });
   });
 }
+
+describe("inactive migration discovery", () => {
+  it("keeps the rehearsal tables outside application migration directories", () => {
+    const dirs = ["d1/migrations", "d1/migrations-registry", "d1/migrations-agent",
+      "d1/migrations-catalog", "supabase/migrations"];
+    for (const dir of dirs) {
+      const names = readdirSync(new URL("../" + dir + "/", import.meta.url));
+      for (const file of names.filter(name => name.endsWith(".sql"))) {
+        expect(read(dir + "/" + file)).not.toMatch(/\b(?:app_)?team_badge_release_bindings\b/i);
+      }
+    }
+  });
+});
 
 describe("inactive Supabase proposal", () => {
   it("does not put candidate identity into the already client-writable legacy table", () => {
