@@ -3,6 +3,7 @@ import { gateTargetPlatform } from "../lib/gateRelationshipReview.mjs";
 import { isConcreteVersion } from "../lib/marketplaceVersion";
 import { baselineEligible, monitoringRegistry } from "../lib/teamMonitoring";
 import { normalizeArtifactIdentity } from "../lib/trustLedger";
+import { PUBLIC_OUTCOMES, type PublicOutcome } from "../lib/publicOutcome";
 
 // Offline-only input contract. No app imports this module. Neither a matching
 // receipt nor a digest supplied by the caller authenticates its source.
@@ -110,11 +111,16 @@ function sameClaimAttempt(value: Row, job: Row): boolean {
     && value.scanner_build === job.expected_scanner_build;
 }
 
+function coherentOutcome(outcome: unknown, decision: unknown): boolean {
+  return typeof outcome === "string" && Object.prototype.hasOwnProperty.call(PUBLIC_OUTCOMES, outcome)
+    && outcome !== "incomplete" && PUBLIC_OUTCOMES[outcome as PublicOutcome].tone === decision;
+}
+
 function noSignatureContradiction(value: unknown, expected: string): boolean {
-  if (value == null) return true;
+  if (value === undefined) return true;
   const signature = record(value);
   if (!signature || (signature.metadata_matches_artifact != null && signature.metadata_matches_artifact !== true)) return false;
-  if (signature.package_integrity == null) return true;
+  if (signature.package_integrity === undefined) return true;
   const integrity = record(signature.package_integrity);
   return Boolean(integrity && (integrity.matched == null || integrity.matched === true)
     && (integrity.metadata_mismatch == null || integrity.metadata_mismatch === false)
@@ -196,6 +202,7 @@ export function rehearseBadgeProvenance(input: unknown): BadgeProvenanceRehearsa
   const inventory = record(detail.artifact_inventory);
   if (artifact.original_registry_artifact !== true || (artifact.verified != null && artifact.verified !== true)
     || (artifact.registry_integrity_mismatch != null && artifact.registry_integrity_mismatch !== false)
+    || (detail.artifact_inventory !== undefined && !inventory)
     || !noSignatureContradiction(artifact.signature, expected.artifact_sha256)
     || !noSignatureContradiction(inventory?.vsix_signature, expected.artifact_sha256)
     || !coverage || coverage.status !== "complete" || coverage.coverage_percent !== 100
@@ -205,11 +212,11 @@ export function rehearseBadgeProvenance(input: unknown): BadgeProvenanceRehearsa
       artifact_sha256: expected.artifact_sha256 })
     || (detail.coverage_percent != null && detail.coverage_percent !== 100)
     || (typeof detail.decision !== "string" || !["allow", "review", "block"].includes(detail.decision))
-    || detail.public_outcome === "incomplete") return result("report-incomplete-or-contradictory");
+    || !coherentOutcome(detail.public_outcome, detail.decision)) return result("report-incomplete-or-contradictory");
 
   // This validates an already-existing candidate sidecar. It does not create
   // a binding, issue a token, change visibility/status or authorize reuse.
-  if (!matchesPattern(badge.id, UUID) || badge.mode !== "exact_release"
+  if (!matchesPattern(badge.id, UUID) || badge.mode !== "exact_release" || badge.revoked_at !== null
     || (typeof badge.status !== "string" || !["ready", "stale"].includes(badge.status))
     || badge.scan_id !== report.scan_id || badge.scan_job_id !== job.id || !sameRelease(badge, expected)
     || binding.badge_id !== badge.id || binding.scan_id !== report.scan_id
