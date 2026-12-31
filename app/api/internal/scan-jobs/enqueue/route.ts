@@ -5,7 +5,7 @@ import { benchmarkRows } from "@/lib/websiteBenchmarkRows";
 import { classifyD1ScanQueueError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 import { cloudflarePrivateAvailable, enqueueCloudflareCanonicalJobs } from "@/lib/cloudflareDeepScan";
 import { privateDb } from "@/lib/cloudflarePrivate";
-import { freshScanGenerationId, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
+import { freshScanGenerationId, freshScanGenerationRequested, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,6 +39,11 @@ export async function POST(request: Request) {
     const frozen = benchmarkRows.find((row) => row.id.toLowerCase() === job.extension_id.toLowerCase() && row.version === job.version);
     if (!frozen) return NextResponse.json({ error: `Benchmark artifact is not frozen: ${job.extension_id}@${job.version}` }, { status: 400 });
   }
+
+  // A generation-aware runner must not accidentally claim/write on an old
+  // endpoint. Legacy callers omit this field; any explicit value is rejected.
+  if (!freshScanGenerationRequested() && Object.hasOwn(payload, "scan_generation"))
+    return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
 
   if (cloudflarePrivateAvailable()) {
     try {
