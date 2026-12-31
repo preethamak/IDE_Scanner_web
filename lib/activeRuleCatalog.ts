@@ -3,7 +3,7 @@ import "server-only";
 import { serviceDb } from "@/lib/supabase";
 import { cloudflarePrivateAvailable, loadCloudflareReportJson } from "@/lib/cloudflareDeepScan";
 import { privateDb, type PrivateDatabase } from "@/lib/cloudflarePrivate";
-import { catalogFromReleaseReport, hasCompletePublicCoverage, type ActiveRuleCatalog } from "@/lib/rules";
+import { catalogFromCloudflareReleaseMember, catalogFromReleaseReport, hasCompletePublicCoverage, type ActiveRuleCatalog } from "@/lib/rules";
 import { hasAccuracyGateAttestation } from "@/lib/publicationHealth";
 
 /**
@@ -161,12 +161,7 @@ async function getCloudflareActiveRuleCatalog(): Promise<CloudflareCatalog> {
       } catch {
         return invalidCloudflareCatalog();
       }
-      const details = Object.values(objectValue(bundle?.extensions));
-      const detail = details.length === 1 && details[0] && typeof details[0] === "object" && !Array.isArray(details[0])
-        ? details[0] as Record<string, unknown>
-        : null;
-      if (!detail || !matchesReportIdentity(detail, member) || !hasCompletePublicCoverage(bundle)) return invalidCloudflareCatalog();
-      const candidate = catalogFromReleaseReport(bundle, expected);
+      const candidate = catalogFromCloudflareReleaseMember(bundle, member, expected);
       if (!candidate) return invalidCloudflareCatalog();
       const candidateFingerprint = JSON.stringify(candidate);
       if (fingerprint && fingerprint !== candidateFingerprint) return invalidCloudflareCatalog();
@@ -185,26 +180,6 @@ async function getCloudflareActiveRuleCatalog(): Promise<CloudflareCatalog> {
   return { activeObserved: true, catalog: rules ? { ...expected, rules } : null };
 }
 
-function matchesReportIdentity(detail: Record<string, unknown>, member: Record<string, unknown>): boolean {
-  const rawIdentity = detail.artifact_identity;
-  if (rawIdentity !== undefined && (!rawIdentity || typeof rawIdentity !== "object" || Array.isArray(rawIdentity))) return false;
-  const identity = objectValue(rawIdentity);
-  // Canonical callbacks admit either field spelling, but every explicitly
-  // supplied identity field must be a valid string and agree. Do not ignore
-  // a malformed alias because another alias happens to match.
-  return matchIdentityFields([detail.extension_id, identity.extension_id], String(member.extension_id), true)
-    && matchIdentityFields([detail.version, identity.version], String(member.version), false)
-    && matchIdentityFields([detail.artifact_sha256, identity.sha256], String(member.artifact_sha256), true);
-}
-
-function matchIdentityFields(values: unknown[], expected: string, ignoreCase: boolean): boolean {
-  const supplied = values.filter(value => value !== undefined);
-  const normalize = (value: string) => ignoreCase ? value.toLowerCase() : value;
-  return supplied.length > 0 && supplied.every(value =>
-    typeof value === "string" && Boolean(value.trim()) && normalize(value.trim()) === normalize(expected),
-  );
-}
-
 async function countMatches(db: PrivateDatabase, releaseId: string, expected: number): Promise<boolean> {
   const row = await db.prepare(`
     SELECT COUNT(*) AS member_count FROM (
@@ -219,6 +194,3 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
