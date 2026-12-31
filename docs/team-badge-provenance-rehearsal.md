@@ -47,7 +47,7 @@ authenticates these inputs.
 | acquisition | Separate receipt ID; original exact acquired provider/ID/release/platform/SHA-256; same job, attempt, runner, run and build; inputs from verified registry resolution, archive identity and integrity checks. The actual artifact bytes and those checks remain upstream acceptance prerequisites, not operations performed here. |
 | callback | Separate accepted receipt naming that acquisition, exact claim attempt and release/artifact identity, persisted scan ID and SHA-256 of the exact stored inline report JSON bytes after any compaction. This requires a later trusted receipt written atomically with the committed report; it is not the encoded callback body hash. |
 | report | Actual D1-shaped immutable scan row with scan/job IDs, original release and digest, plus inline report text. The text is bounded to 50 MiB, hashed against the independent callback receipt, parsed as one detailed extension, then checked for explicit matching native artifact identity and scanner build. Nested and top-level contradictions are rejected. |
-| badge and binding | Original exact-release badge's stored scan/job/version/digest and immutable candidate sidecar IDs + provider/ID/version/platform/digest. A revoked, pending, mutable latest, missing or mismatched legacy candidate remains unresolved; the original record and access are untouched. |
+| badge and binding | Original exact-release badge's stored scan/job/version/digest and immutable candidate sidecar IDs + provider/ID/version/platform/digest. A revoked status or non-null/missing revocation timestamp, pending, mutable latest, missing or mismatched legacy candidate remains unresolved; the original record and access are untouched. |
 
 Use existing normalized registry, concrete version, target-platform, artifact
 identity and baseline eligibility helpers. The sidecar's 64-character version
@@ -59,9 +59,11 @@ byte provenance. IDs and artifact digest spelling compare canonically;
 version case is preserved, and the sidecar must use its canonical spelling.
 
 A complete report requires the supported schema 2.3, matching build,
-explicit original-registry acquisition attestation, no explicit contradictory
-integrity/signature metadata, completed analyzers, full executable and overall
-file coverage, a nonempty dossier, and an allow/review/block outcome. This
+explicit original-registry acquisition attestation, no malformed or contradictory
+supplied inventory/integrity/signature metadata, completed analyzers, full
+executable and overall file coverage, and a nonempty dossier. The explicit
+public outcome must be one of the existing public outcome vocabulary with a
+matching allow/review/block decision (no legacy fallback or incomplete). This
 is consistency of evidence, not approval or current analysis freshness;
 review/block can be complete.
 
