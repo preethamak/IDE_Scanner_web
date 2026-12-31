@@ -55,8 +55,8 @@ and 256-character ID limits remain in effect. A target platform must be
 explicit canonical lower-case shape, never a default-empty platform or
 placeholder; syntactic shape alone does not prove the provider supports it.
 The upstream registry resolution must still establish that platform and its
-byte provenance. IDs and artifact digest spelling compare canonically;
-version case is preserved, and the sidecar must use its canonical spelling.
+byte provenance. ASCII IDs and artifact digest spelling compare canonically; Unicode case-fold lookalikes and explicitly supplied malformed identity fields fail closed.
+Version case is preserved, and the sidecar must use its canonical spelling.
 
 A complete report requires the supported schema 2.3, matching build,
 explicit original-registry acquisition attestation, no malformed or contradictory
