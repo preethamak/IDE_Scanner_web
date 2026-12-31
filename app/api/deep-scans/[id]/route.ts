@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authenticated } from "@/lib/auth";
+import { authenticated, AuthenticationError } from "@/lib/auth";
 import { dispatchDeepScan } from "@/lib/deepScan";
 import { serviceDb } from "@/lib/supabase";
 import { serverDb } from "@/lib/supabaseServer";
@@ -8,13 +8,15 @@ import { cloudflareGuestTrialStatus, cloudflarePrivateAvailable, cloudflareScanP
 import { privateDb } from "@/lib/cloudflarePrivate";
 import { getSupabaseGuestJob, supabaseGuestTrialStatus } from "@/lib/supabaseGuestTrial";
 import { classifyD1ScanQueueError, isD1ProviderError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
+import { freshScanGenerationRequested, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse } from "@/lib/scanGenerationState";
 
 export const dynamic = "force-dynamic";
 
 async function cloudflareAuthenticatedUser(request: Request) {
   try {
     return (await authenticated(request)).user;
-  } catch {
+  } catch (error) {
+    if (freshScanGenerationRequested() && !(error instanceof AuthenticationError)) throw error;
     return null;
   }
 }
@@ -30,6 +32,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const { id } = await context.params;
   try {
     if (cloudflarePrivateAvailable()) {
+      // Validate generation topology before auth can be mistaken for a guest
+      // or any fallback provider can interpret the request.
+      if (freshScanGenerationRequested()) privateDb();
       const user = await cloudflareAuthenticatedUser(request);
       if (!user) {
         const guestJob = await getCloudflareGuestJob(id, guestTrialToken(request));
@@ -89,6 +94,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     }
     return NextResponse.json(await scanProgressPayload(service, data));
   } catch (error) {
+    if (error instanceof FreshScanGenerationUnavailableError) return NextResponse.json(scanGenerationUnavailableResponse(), { status: 503, headers: { "Cache-Control": "no-store" } });
     if (isD1ProviderError(error)) {
       const failure = scanQueueFailureResponse(classifyD1ScanQueueError(error));
       return NextResponse.json(failure.body, { status: failure.status, headers: failure.headers });
