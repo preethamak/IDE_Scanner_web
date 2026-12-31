@@ -17,7 +17,7 @@ function summary(registry = "vs-marketplace", scanVersion = version) {
     scan: {
       id: scanId, extension_id: extensionId, version: scanVersion,
       artifact_sha256: digest, analysis_status: "complete", coverage_percent: 100,
-      artifact_identity: { registry, extension_id: extensionId, version: scanVersion, sha256: digest },
+      artifact_identity: { registry, extension_id: extensionId, version: scanVersion, sha256: digest, original_registry_artifact: true },
       analysis_coverage: { required_providers_complete: true },
       report_notice_availability: "available", assessment_current: true,
     },
@@ -138,5 +138,16 @@ test("a successful HTTP response with mismatched identity is not confirmation", 
   const { watchRequests } = await installMonitor(page, { response: { ...confirmed, registry: "openvsx" } });
   await expect(page.getByText("The request returned without exact watch confirmation. Refresh status before trying again.", { exact: true })).toBeVisible();
   expect(watchRequests).toEqual([{ ...selection, baseline_scan_id: scanId }]);
+  await expect(page.getByText(/Exact analysis baseline established/)).toHaveCount(0);
+});
+
+test("legacy watch response cannot establish a source or selected version from client input", async ({ page }) => {
+  const { watchRequests } = await installMonitor(page, {
+    product: null,
+    response: { extension_id: extensionId, monitoring_state: "baseline_pending", baseline_version: null, baseline_scan_id: null, baseline_artifact_sha256: null },
+  });
+  await expect(page.getByText("The request returned without exact watch confirmation. Refresh status before trying again.", { exact: true })).toBeVisible();
+  expect(watchRequests).toEqual([selection]);
+  await expect(page.getByText(/Analysis baseline pending/)).toHaveCount(0);
   await expect(page.getByText(/Exact analysis baseline established/)).toHaveCount(0);
 });
