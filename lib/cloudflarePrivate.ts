@@ -58,6 +58,15 @@ export function privateDb(): PrivateDatabase {
   throw new Error("Cloudflare D1 private storage is not available.");
 }
 
+export function legacyScanDb(): PrivateDatabase | null {
+  try {
+    const env = getCloudflareContext().env as unknown as Record<string, unknown>;
+    return (env.ABSCISSA_LEGACY_SCAN_DATA as PrivateDatabase | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function nowIso(): string {
   return new Date().toISOString();
 }
@@ -243,10 +252,7 @@ export function requestIsSecure(request: Request): boolean {
   return new URL(request.url).protocol === "https:" || forwarded === "https";
 }
 
-export function safeNext(value: string | null | undefined): string {
-  const next = String(value || "/workspace");
-  return next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/workspace";
-}
+export { safeNext } from "./safeNext";
 
 export async function workspaceState(teamId: string): Promise<Record<string, unknown>> {
   return (await workspaceStateWithSnapshot(teamId)).state;

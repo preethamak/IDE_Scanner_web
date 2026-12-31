@@ -1,3 +1,5 @@
+import { cache } from "react";
+import { registryAssets, registryIndex, registryProductAsset } from "./registryAssets";
 import type { PublicMetrics } from "@/lib/publicMetrics";
 import type {
   CatalogExtension,
@@ -6,8 +8,8 @@ import type {
   PublicSecurityFeedItem,
 } from "@/lib/productData";
 import {
-  getCloudflareRegistrySection,
-  getCloudflareRegistryProduct,
+  getCloudflareRegistryPublication,
+  getCloudflareRegistryProductWithProof,
   getCloudflareRegistrySnapshot,
 } from "@/lib/cloudflareRegistry";
 import { hasAccuracyGateAttestation } from "@/lib/publicationHealth";
@@ -64,6 +66,14 @@ export async function getPublicRegistrySnapshot(retry = false): Promise<PublicRe
     return value;
   }
 
+  // The Worker has a compact index. Never download the monolithic emergency
+  // mirror on a cold request, even if the asset itself is unavailable.
+  const assets = registryAssets();
+  if (assets) {
+    const value = await registryIndex(assets);
+    if (value) cached = { expiresAt: Date.now() + 30_000, value };
+    return value;
+  }
   const url = process.env.PUBLIC_REGISTRY_SNAPSHOT_URL || DEFAULT_SNAPSHOT_URL;
   try {
     const response = await fetch(url, {
@@ -96,14 +106,27 @@ export async function getPublicRegistrySnapshot(retry = false): Promise<PublicRe
   }
 }
 
-export async function getPublicRegistryProduct(
+const activeCatalog = cache(() => getCloudflareRegistryPublication());
+const productRead = cache(async function productRead(
   id: string,
+  view: "summary" | "product",
 ): Promise<PublicRegistryProduct | null> {
-  const cloudflareInventory = await getCloudflareRegistrySection<PublicInventory>("inventory");
-  const cloudflareProduct = hasAccuracyGateAttestation(cloudflareInventory?.publication)
-    ? await getCloudflareRegistryProduct<PublicRegistryProduct>(id)
-    : null;
-  if (cloudflareProduct) return cloudflareProduct;
+  const assets = registryAssets();
+  if (assets) {
+    const active = await activeCatalog();
+    // Only use a bundled product for the same publication, or as the
+    // public emergency mirror when there is no readable D1 catalog.
+    const asset = await registryProductAsset(assets,id,view,active?.id);
+    if (asset || !active) return asset;
+  }
+  const proof = await getCloudflareRegistryProductWithProof<PublicRegistryProduct>(id, hasAccuracyGateAttestation);
+  const candidate = proof.product;
+  const cloudflareProduct = typeof candidate?.extension?.id === "string"
+    && candidate.extension.id.toLowerCase() === id.toLowerCase()
+    && Array.isArray(candidate.versions) && Array.isArray(candidate.scans) ? candidate : null;
+  // A current active generation is authoritative, including for a miss or
+  // invalid evidence. Never relabel an older public mirror as this generation.
+  if (cloudflareProduct || proof.source === "active" || assets) return cloudflareProduct;
   const snapshot = await getPublicRegistrySnapshot();
   if (!snapshot) return null;
   if (process.env.PLAYWRIGHT_TEST_FIXTURES === "1" && id.toLowerCase() === "e2e.guest-scan") {
@@ -130,4 +153,8 @@ export async function getPublicRegistryProduct(
     (candidate) => candidate.toLowerCase() === id.toLowerCase(),
   );
   return key ? snapshot.products[key] : null;
+});
+
+export function getPublicRegistryProduct(id:string, view:"summary"|"product"="product") {
+  return productRead(id,view);
 }

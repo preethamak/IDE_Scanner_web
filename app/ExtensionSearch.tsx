@@ -12,9 +12,11 @@ type Props = {
   submitLabel?: string;
   placeholder?: string;
   compact?: boolean;
+  themed?: boolean;
+  allowOpenVsxSelection?: boolean;
 };
 
-export default function ExtensionSearch({ initialQuery = "", onSelect, submitLabel = "Search", placeholder = "Name, publisher.extension, Marketplace URL, or VS Code URI", compact = false }: Props) {
+export default function ExtensionSearch({ initialQuery = "", onSelect, submitLabel = "Search", placeholder = "Name, publisher.extension, Marketplace URL, or VS Code URI", compact = false, themed = false, allowOpenVsxSelection = false }: Props) {
   const [query, setQuery] = useState(initialQuery);
   const [data, setData] = useState<DiscoveryResponse | null>(null);
   const [registry, setRegistry] = useState("");
@@ -54,12 +56,12 @@ export default function ExtensionSearch({ initialQuery = "", onSelect, submitLab
   const profileHref = (item: DiscoveryResult) => item.registry === "openvsx"
     ? `/extensions/open-vsx/${encodeURIComponent(item.extension_id)}`
     : `/extensions/${encodeURIComponent(item.extension_id)}`;
-  const open = (item: DiscoveryResult) => onSelect && item.registry !== "openvsx" ? <button type="button" onClick={() => onSelect(item)}>Choose release <ArrowRight size={15}/></button> : <Link className="discoveryProfileLink" href={profileHref(item)} aria-label={`Open ${item.display_name} extension profile`}>Open profile <ArrowRight size={15}/></Link>;
+  const open = (item: DiscoveryResult) => onSelect && (allowOpenVsxSelection || item.registry !== "openvsx") ? <button type="button" onClick={() => onSelect(item)}>Choose release <ArrowRight size={15}/></button> : <Link className="discoveryProfileLink" href={profileHref(item)} aria-label={`Open ${item.display_name} extension profile`}>Open profile <ArrowRight size={15}/></Link>;
   const exact = data?.exact_matches || (data?.exact_match ? [data.exact_match] : []);
-  return <div className={`extensionSearch ${compact ? "compact" : ""}`}>
-    <form onSubmit={(event) => { event.preventDefault(); void search(); }}>
-      <Search size={18}/><input value={query} onChange={(event) => { setQuery(event.target.value); if (error) setError(""); }} placeholder={placeholder} aria-label="Find an extension" aria-invalid={Boolean(error)}/>
-      <button className="button buttonDark" disabled={loading}>{loading ? "Searching…" : submitLabel}</button>
+  return <div className={themed ? "themedSearch" : `extensionSearch ${compact ? "compact" : ""}`}>
+    <form action="/registry" method="get" onSubmit={(event) => { event.preventDefault(); void search(); }}>
+      <Search size={18}/><input name="q" value={query} onChange={(event) => { setQuery(event.target.value); if (error) setError(""); }} placeholder={placeholder} aria-label="Find an extension" aria-invalid={Boolean(error)}/>
+      <button className={themed ? undefined : "button buttonDark"} disabled={loading}>{loading ? "Searching…" : submitLabel}</button>
     </form>
     <label>Marketplace{" "}<select value={registry} onChange={(event) => {
       const provider = event.target.value;

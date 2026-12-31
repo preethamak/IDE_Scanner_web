@@ -19,6 +19,7 @@ import { teamReleaseNotification } from "@/lib/teamReleaseNotificationPayload";
 import { deliverWeeklyTeamDigests } from "@/lib/teamDigest";
 import { cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { privateDb, nowIso } from "@/lib/cloudflarePrivate";
+import { classifyD1ScanQueueError } from "@/lib/d1ScanQueueError";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { queueCloudflareTeamDigests } from "@/lib/cloudflareTeamDigest";
 import { deliverCloudflareNotifications } from "@/lib/cloudflareNotificationQueue";
@@ -26,12 +27,6 @@ import { cloudflareNotificationProvider, cloudflareNotificationRequest } from "@
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function d1ErrorMessage(error: unknown): string {
-  return error && typeof error === "object" && "message" in error
-    ? String(error.message || "")
-    : String(error || "");
-}
 
 function secondsUntilUtcReset(): string {
   const now = new Date();
@@ -57,15 +52,14 @@ export async function POST(request: Request) {
         cloudflareNotificationRequest(cloudflareNotificationProvider(kind, target, payload), target, payload));
       return NextResponse.json({ ...delivery, skipped: 0, queued_digests: digest.queued, storage: "cloudflare_d1" });
     } catch (error) {
-      const message = d1ErrorMessage(error);
-      // D1 uses 7500 for both exhausted read quotas and a full database.
-      if (/exceeded maximum (?:db|database) size|(?:database|storage) size limit/i.test(message)) {
+      const failure = classifyD1ScanQueueError(error);
+      if (failure === "storage_capacity") {
         return NextResponse.json(
           { error: "Notification storage capacity exceeded.", code: "storage_capacity_exceeded" },
           { status: 503 },
         );
       }
-      if (/daily row[- ]read limit|free tier daily row reads/i.test(message)) {
+      if (failure === "daily_read_quota") {
         const retryAfter = secondsUntilUtcReset();
         return NextResponse.json(
           { status: "deferred", reason: "D1 daily row-read limit; retry after the UTC reset.", retry_after_seconds: Number(retryAfter) },
