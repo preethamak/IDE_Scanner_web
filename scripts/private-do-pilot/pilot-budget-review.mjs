@@ -27,8 +27,9 @@ const object = value => value !== null && typeof value === "object" && !Array.is
 const zero = reason => ({
   status: "blocked",
   activationAuthorized: false,
-  maxPilotShapedReportsToday: 0,
-  phaseTwoReviewable: false,
+  currentHeadroomVerified: false,
+  maxPilotShapedReportsAsOfSnapshot: 0,
+  phaseTwoModelReviewable: false,
   reason,
 });
 
@@ -167,8 +168,10 @@ export function reviewPilotBudget(input) {
       return {
         status: "phase-one-only",
         activationAuthorized: false,
-        maxPilotShapedReportsToday: 0,
-        phaseTwoReviewable: additional >= 90,
+        currentHeadroomVerified: false,
+        utcQuotaDay: first.after.day,
+        maxPilotShapedReportsAsOfSnapshot: 0,
+        phaseTwoModelReviewable: additional >= 90,
         phaseTwoModelReports: additional,
         asOf: first.after.at,
         dimensions: dims,
@@ -185,8 +188,10 @@ export function reviewPilotBudget(input) {
     return {
       status: "two-phase-model",
       activationAuthorized: false,
-      phaseTwoReviewable: false,
-      maxPilotShapedReportsToday: maximum,
+      currentHeadroomVerified: false,
+      utcQuotaDay: second.after.day,
+      phaseTwoModelReviewable: false,
+      maxPilotShapedReportsAsOfSnapshot: maximum,
       asOf: second.after.at,
       dimensions,
       limitingDimensions: [...Object.entries(dimensions).filter(([, value]) => value.reports === maximum).map(([key]) => key),
