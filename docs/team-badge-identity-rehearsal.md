@@ -33,9 +33,12 @@ lower-case SHA-256. There are no partial/pending bindings. A report or badge
 deletion removes the associated sidecar; the existing token behavior remains
 unchanged. Its report foreign-key lookup has a separate index.
 
-This is structural validation, not provenance validation. In particular,
-the foreign keys establish existence, not agreement between a badge and a
-report. A candidate cannot certify freshness, RLS visibility or a scan's
+This is structural validation, not provenance validation. Version and platform
+checks are bounded syntactic shape; a syntactically shaped non-existent version
+or invented platform can pass. They are not release resolution or platform
+support checks. The foreign keys establish existence, not agreement between a
+badge and a report. An explicit negative fixture demonstrates that a mismatched
+but structurally valid candidate can exist and must not be treated as evidence. A candidate cannot certify freshness, RLS visibility or a scan's
 provider. The future privileged issuer must compare the exact badge, its
 original report and job, the acquisition claim, supported scanner build and
 verified artifact identity; the future reader must fail closed on any
@@ -57,7 +60,9 @@ npx vitest run scripts/team-badge-identity-rehearsal.test.mjs
 This uses in-memory SQLite and the real private workspace and badge base
 migrations from both D1 directories (0003, 0008, 0009). It checks identical
 legacy rows and schema, empty sidecar, same-ID/version variants, malformed or
-missing identity fields, duplicate binding and foreign-key cleanup. This is
+missing identity fields, duplicate binding, a deliberately mismatched but
+structurally valid candidate, foreign-key cleanup, and inactive migration
+discovery. This is
 targeted synthetic parity; it is not a complete schema, hosted D1, or route
 authorization rehearsal.
 
