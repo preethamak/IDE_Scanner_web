@@ -14,7 +14,7 @@ function evidence() {
       artifact_sha256: digest, analysis_status: "complete", coverage_percent: 100,
       artifact_identity: {
         registry: "vs-marketplace", extension_id: "publisher.extension",
-        version: "1.2.3", sha256: digest, verified: true, original_registry_artifact: true,
+        version: "1.2.3", sha256: digest, original_registry_artifact: true,
       },
       analysis_coverage: { status: "complete", coverage_percent: 100, required_providers_complete: true },
       report_notice_availability: "available", assessment_current: true,
@@ -59,7 +59,11 @@ describe("selected workspace release watch", () => {
     ["a colliding Open VSX result", { artifact_identity: { registry: "openvsx" } }],
     ["the latest different version", { version: "2.0.0" }],
     ["a different extension", { extension_id: "other.extension" }],
-    ["an unknown source", { artifact_identity: {} }],
+    ["an unknown source", { artifact_identity: { registry: undefined } }],
+    ["missing original registry attestation", { artifact_identity: { original_registry_artifact: undefined } }],
+    ["missing exact artifact extension", { artifact_identity: { extension_id: undefined } }],
+    ["missing exact artifact version", { artifact_identity: { version: undefined } }],
+    ["missing exact artifact digest", { artifact_identity: { sha256: undefined } }],
     ["contradictory artifact extension", { artifact_identity: { registry: "vs-marketplace", extension_id: "other.extension" } }],
     ["contradictory artifact version", { artifact_identity: { registry: "vs-marketplace", version: "2.0.0" } }],
     ["contradictory artifact digest", { artifact_identity: { registry: "vs-marketplace", sha256: "b".repeat(64) } }],
@@ -67,6 +71,7 @@ describe("selected workspace release watch", () => {
     ["non-registry artifact", { artifact_identity: { registry: "vs-marketplace", original_registry_artifact: false } }],
     ["failed package integrity", { artifact_identity: { registry: "vs-marketplace", signature: { package_integrity: { matched: false } } } }],
     ["incomplete coverage", { coverage_percent: 75 }],
+    ["empty discovered files", { analysis_coverage: { discovered_files: 0, required_providers_complete: true } }],
     ["contradictory coverage", { analysis_coverage: { coverage_percent: 80, required_providers_complete: true } }],
     ["incomplete providers", { analysis_coverage: { required_providers_complete: false } }],
     ["missing provider completion", { analysis_coverage: {} }],
@@ -76,7 +81,18 @@ describe("selected workspace release watch", () => {
     ["invalid scan ID", { id: "not-a-scan" }],
   ] as const)("never substitutes %s as an analysis baseline", (_description, patch) => {
     const product = evidence();
-    expect(prepareWorkspaceWatch(selected, { ...product, scan: { ...product.scan, ...patch } })).toEqual({ payload: pendingPayload });
+    const scan = { ...product.scan, ...patch, ...("artifact_identity" in patch
+      ? { artifact_identity: { ...product.scan.artifact_identity, ...patch.artifact_identity } } : {}) };
+    expect(prepareWorkspaceWatch(selected, { ...product, scan })).toEqual({ payload: pendingPayload });
+  });
+
+  it("does not treat registry-only historical metadata or a generic positive flag as direct evidence", () => {
+    const product = evidence();
+    const scan = { ...product.scan, artifact_identity: { registry: "vs-marketplace", verified: true } };
+    expect(prepareWorkspaceWatch(selected, { ...product, scan })).toEqual({ payload: pendingPayload });
+    // The native scanner does not set generic identity.verified on a successful
+    // direct acquisition; a full identity and original_registry_artifact:true suffice.
+    expect(prepareWorkspaceWatch(selected, product).payload.baseline_scan_id).toBe(scanId);
   });
 
   it("does not trust a conflicting catalog identity even with a matching scan object", () => {
@@ -106,5 +122,20 @@ describe("selected workspace release watch", () => {
     expect(workspaceWatchReceipt({ ...pendingReceipt, baseline_artifact_sha256: digest }, watch)).toBe("unverified");
     expect(workspaceWatchReceipt({ ...pendingReceipt, registry: undefined }, watch)).toBe("unverified");
     expect(workspaceWatchReceipt({}, watch)).toBe("unverified");
+  });
+
+  it("does not infer source or selected version from legacy Supabase receipt omissions", () => {
+    const legacyPending = {
+      extension_id: selected.extension_id, monitoring_state: "baseline_pending",
+      baseline_scan_id: null, baseline_version: null, baseline_artifact_sha256: null,
+    };
+    expect(workspaceWatchReceipt(legacyPending, prepareWorkspaceWatch(selected))).toBe("unverified");
+    expect(workspaceWatchReceipt({ ...legacyPending, registry: "vs-marketplace" }, prepareWorkspaceWatch(selected))).toBe("unverified");
+    const legacyBaseline = {
+      extension_id: selected.extension_id, monitoring_state: "monitoring",
+      baseline_scan_id: scanId, baseline_version: selected.version, baseline_artifact_sha256: digest,
+    };
+    expect(workspaceWatchReceipt(legacyBaseline, prepareWorkspaceWatch(selected, evidence()))).toBe("unverified");
+    expect(workspaceWatchReceipt(legacyBaseline, prepareWorkspaceWatch(selected))).toBe("unverified");
   });
 });
