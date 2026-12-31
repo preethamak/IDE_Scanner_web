@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { generateApiKey } from "@/lib/apiKeys";
+import { normalizeApiKeyScopes } from "@/lib/apiKeyScopes";
 import { authenticated } from "@/lib/auth";
 import { teamApiError } from "@/lib/teamApiError";
 import { requireTeamRole } from "@/lib/teams";
 import { serviceDb } from "@/lib/supabase";
 import { workspaceEntitlements } from "@/lib/entitlements";
-import { countActiveCloudflareApiKeys, createCloudflareApiKey, listCloudflareApiKeys, revokeCloudflareApiKey } from "@/lib/cloudflareApiKeys";
+import { API_KEY_SCOPES, parseScopeList, countActiveCloudflareApiKeys, createCloudflareApiKey, listCloudflareApiKeys, revokeCloudflareApiKey } from "@/lib/cloudflareApiKeys";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ id: string }> };
@@ -17,16 +18,16 @@ export async function GET(request: Request, context: Context) {
     const { user, provider } = await authenticated(request);
     const { id } = await context.params;
     await requireTeamRole(id, user.id, ["owner", "admin", "analyst", "viewer"]);
-    if (provider === "cloudflare") return NextResponse.json({ api_keys: await listCloudflareApiKeys(id) }, { headers: { "Cache-Control": "private, no-store" } });
+    if (provider === "cloudflare") return NextResponse.json({ api_keys: await listCloudflareApiKeys(id), available_scopes: API_KEY_SCOPES }, { headers: { "Cache-Control": "private, no-store" } });
     const db = serviceDb();
     const { data, error } = await db
       .from("api_keys")
-      .select("id,label,key_prefix,last_used_at,revoked_at,created_at")
+      .select("id,label,key_prefix,scopes,last_used_at,revoked_at,created_at")
       .eq("team_id", id)
       .order("created_at", { ascending: false });
     if (error) throw error;
     return NextResponse.json(
-      { api_keys: data || [] },
+      { api_keys: data || [], available_scopes: ["gate:read"] },
       { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (error) {
@@ -56,12 +57,18 @@ export async function POST(request: Request, context: Context) {
     if (!label || label.length > 80) {
       return NextResponse.json({ error: "Key label must be between 1 and 80 characters." }, { status: 400 });
     }
+    const scopes = provider === "cloudflare"
+      ? body.scopes === undefined ? [...API_KEY_SCOPES] : parseScopeList(body.scopes)
+      : normalizeApiKeyScopes(body.scopes);
+    if (!scopes?.length) {
+      return NextResponse.json({ error: "Provide one or more supported API key scopes." }, { status: 400 });
+    }
 
     if (provider === "cloudflare") {
       if (await countActiveCloudflareApiKeys(id) >= MAX_KEYS_PER_TEAM) return NextResponse.json({ error: `This workspace already has ${MAX_KEYS_PER_TEAM} active API keys. Revoke one before creating another.` }, { status: 403 });
       const { raw, prefix, hash } = generateApiKey();
-      const apiKey = await createCloudflareApiKey({ teamId: id, label, keyPrefix: prefix, keyHash: hash, scopes: ["gate:read", "collector:write"], createdBy: user.id });
-      return NextResponse.json({ api_key: { ...apiKey, key: raw } }, { status: 201 });
+      const apiKey = await createCloudflareApiKey({ teamId: id, label, keyPrefix: prefix, keyHash: hash, scopes, createdBy: user.id });
+      return NextResponse.json({ api_key: { ...apiKey, key: raw } }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
     }
     const db = serviceDb();
     const { count, error: countError } = await db
@@ -80,11 +87,11 @@ export async function POST(request: Request, context: Context) {
     const { raw, prefix, hash } = generateApiKey();
     const { data, error } = await db
       .from("api_keys")
-      .insert({ team_id: id, label, key_prefix: prefix, key_hash: hash, created_by: user.id })
-      .select("id,label,key_prefix,created_at")
+      .insert({ team_id: id, label, key_prefix: prefix, key_hash: hash, scopes, created_by: user.id })
+      .select("id,label,key_prefix,scopes,created_at")
       .single();
-    if (error) throw error;
-    return NextResponse.json({ api_key: { ...data, key: raw } }, { status: 201 });
+    if (error || !data) throw new Error("API key issuance could not be confirmed.");
+    return NextResponse.json({ api_key: { ...data, key: raw } }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     const failure = teamApiError(error, "API keys are temporarily unavailable.");
     return NextResponse.json({ error: failure.error }, { status: failure.status });
