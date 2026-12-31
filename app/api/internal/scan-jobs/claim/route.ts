@@ -3,23 +3,19 @@ import { validRunnerSecret } from "@/lib/internalRunnerAuth";
 import { serviceDb } from "@/lib/supabase";
 import { claimCloudflareJob, cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { runtimeEnv } from "@/lib/runtimeEnv";
+import { classifyD1ScanQueueError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
+import { SCAN_PURPOSES } from "../../../../../scripts/prepared-report-protocol-v1.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function claimedPurpose(value: unknown): { scan_purpose?: string } {
+  // Only disclose the server-selected, known purpose to the authenticated
+  // runner. Never derive it from the claim request or invent a public purpose.
+  return typeof value === "string" && SCAN_PURPOSES.includes(value) ? { scan_purpose: value } : {};
+}
+
 const scanJobIdPattern = /^(?:candidate-)?[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function isD1DailyReadLimitError(error: unknown): boolean {
-  const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code || "") : "";
-  const message = error instanceof Error ? error.message : String(error || "");
-  return code === "7500" || /daily row[- ]read limit|free tier daily row reads|d1.*row[- ]read/i.test(`${code} ${message}`);
-}
-
-function secondsUntilUtcReset(): string {
-  const now = new Date();
-  const reset = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
-  return String(Math.max(60, Math.ceil((reset - now.getTime()) / 1000)));
-}
 
 export async function POST(request: Request) {
   if (!validRunnerSecret(request.headers.get("authorization"))) return NextResponse.json({ error: "Unauthorized runner." }, { status: 401 });
@@ -37,16 +33,12 @@ export async function POST(request: Request) {
     try {
       const job = await claimCloudflareJob({ runnerId, jobId, githubRunId, githubSha });
       if (!job) return new NextResponse(null, { status: 204 });
-      return NextResponse.json({ id: job.id, extension_id: job.extension_id, version: job.version, target_platform: String(job.target_platform || ""), callback_url: `${runtimeEnv("NEXT_PUBLIC_SITE_URL") || "https://abscissa.dev"}/api/internal/scan-results` });
+      return NextResponse.json({ id: job.id, extension_id: job.extension_id, version: job.version, ...claimedPurpose(job.scan_purpose), target_platform: String(job.target_platform || ""), callback_url: `${runtimeEnv("NEXT_PUBLIC_SITE_URL") || "https://abscissa.dev"}/api/internal/scan-results` });
     } catch (error) {
-      console.error("Cloudflare scan claim failed", error);
-      if (isD1DailyReadLimitError(error)) {
-        return NextResponse.json(
-          { error: "The scan queue is paused until the D1 daily row-read limit resets." },
-          { status: 429, headers: { "Retry-After": secondsUntilUtcReset() } },
-        );
-      }
-      return NextResponse.json({ error: "The scan queue is temporarily unavailable; retry shortly." }, { status: 503 });
+      const failure = classifyD1ScanQueueError(error);
+      console.error("Cloudflare scan claim failed: " + failure);
+      const response = scanQueueFailureResponse(failure);
+      return NextResponse.json(response.body, { status: response.status, headers: response.headers });
     }
   }
 
@@ -57,5 +49,5 @@ export async function POST(request: Request) {
   if (!job.expected_scanner_build || String(job.expected_scanner_build).toLowerCase() !== githubSha) {
     return NextResponse.json({ error: "Claimed job is not bound to this scanner build." }, { status: 409 });
   }
-  return NextResponse.json({ id: job.id, extension_id: job.extension_id, version: job.version, target_platform: String(job.target_platform || ""), callback_url: `${process.env.NEXT_PUBLIC_SITE_URL || "https://abscissa.dev"}/api/internal/scan-results` });
+  return NextResponse.json({ id: job.id, extension_id: job.extension_id, version: job.version, ...claimedPurpose(job.scan_purpose), target_platform: String(job.target_platform || ""), callback_url: `${process.env.NEXT_PUBLIC_SITE_URL || "https://abscissa.dev"}/api/internal/scan-results` });
 }

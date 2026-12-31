@@ -27,12 +27,21 @@ const directWebhookWhere = ` AND kind IN ('generic_webhook','slack_webhook')
 export async function deliverCloudflareNotifications(
   db: PrivateDatabase,
   now = new Date().toISOString(),
-  authenticatedDeliveryRequest?: DeliveryRequest,
+  deliveryRequest?: DeliveryRequest,
 ) {
-  const deliveryRequest = authenticatedDeliveryRequest ?? workerSafeDelivery;
-  const eligible = authenticatedDeliveryRequest ? "" : directWebhookWhere;
+  // Filter before LIMIT and honor provider overrides on legacy queue rows.
+  // Older Slack rows can be identified by their stored destination.
+  const workerFilter = deliveryRequest ? "" : `
+    AND kind NOT IN ('email_resend','jira_cloud')
+    AND (kind IN ('slack_webhook','generic_webhook') OR target LIKE 'https://hooks.slack.com/services/%')
+    AND target LIKE 'https://%'
+    AND CASE WHEN json_valid(COALESCE(NULLIF(payload_json, ''), '{}')) THEN
+      COALESCE(NULLIF(json_extract(COALESCE(NULLIF(payload_json, ''), '{}'), '$.provider'), ''), 'generic_webhook')
+        IN ('generic_webhook','slack_webhook')
+    ELSE 0 END
+  `;
   const pending = await db
-    .prepare(`SELECT id,kind,target,payload_json,attempts FROM app_notification_deliveries WHERE status IN ('pending','failed') AND next_attempt_at<=?${eligible} ORDER BY created_at LIMIT 50`)
+    .prepare(`SELECT id,kind,target,payload_json,attempts FROM app_notification_deliveries WHERE status IN ('pending','failed') AND next_attempt_at<=?${workerFilter} ORDER BY created_at LIMIT 50`)
     .bind(now)
     .all<Record<string, unknown>>();
   let sent = 0;
@@ -44,7 +53,7 @@ export async function deliverCloudflareNotifications(
       const payload = JSON.parse(String(row.payload_json || "{}"));
       const target = String(row.target);
       const kind = String(row.kind || "generic_webhook");
-      const delivery = deliveryRequest(kind, target, payload);
+      const delivery = (deliveryRequest ?? workerSafeDelivery)(kind, target, payload);
       const response = await fetch(delivery.destination, {
         method: "POST",
         redirect: "manual",

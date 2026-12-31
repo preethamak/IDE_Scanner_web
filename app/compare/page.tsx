@@ -2,18 +2,19 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import styles from "./compare.module.css";
 import {
   AlertTriangle,
   ArrowRight,
-  Check,
   GitCompareArrows,
   LoaderCircle,
   Search,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { trackProductEvent } from "@/lib/analyticsEvents";
-import { monitorWorkspaceHref, readExactReleaseIntent } from "@/lib/releaseReviewIntent";
-import { chooseBaselineVersion } from "./versionSelection";
+import { exactReleaseReportHref, monitorWorkspaceHref, readExactReleaseIntent } from "@/lib/releaseReviewIntent";
+import { isConcreteVersion } from "@/lib/marketplaceVersion";
+import { chooseEvidenceBaseline, reportedEvidence, type ReportedEvidence } from "./versionSelection";
 
 type Version = {
   version?: string;
@@ -55,31 +56,27 @@ type CompletedComparison = {
 
 export default function ComparePage() {
   return (
-    <main className="comparePage productComparePage">
-      <header className="compareHero productCompareHero">
-        <div>
-          <span className="productEyebrow"><GitCompareArrows /> Release comparison</span>
+    <main className={`gr:bg-canvas gr:text-ink gr:font-sans gr:px-[5.5%] ${styles.page}`}>
+      <div className="gr:max-w-5xl gr:mx-auto">
+        <header className={styles.header}>
+          <span className="gr:inline-flex gr:items-center gr:gap-2 gr:text-accent gr:font-mono gr:text-xs gr:uppercase gr:tracking-wider">
+            <GitCompareArrows size={16}/> Release comparison
+          </span>
           <h1>What changed in this extension update?</h1>
-          <p>Compare the package you have with the version you are considering. Inspect changed files, dependencies, findings, and capabilities before recording a team decision.</p>
-        </div>
-        <aside className="compareHeroNote">
-          <span>Comparison evidence</span>
-          <strong>Match the scanner baseline</strong>
-          <p>Findings and capabilities are only attributed when both releases have completed evidence from the same scanner baseline.</p>
-        </aside>
-      </header>
-      <Suspense fallback={<CompareLoadingState />}>
-        <CompareWorkspace />
-      </Suspense>
+        </header>
+        <Suspense fallback={<CompareLoadingState />}>
+          <CompareWorkspace />
+        </Suspense>
+      </div>
     </main>
   );
 }
 
 function CompareLoadingState() {
   return (
-    <section className="compareWorkspace compareLoadingState" aria-busy="true">
+    <section className="gr:flex gr:gap-3 gr:items-center gr:py-8" aria-busy="true">
       <LoaderCircle className="spin" aria-label="Loading release comparison" />
-      <strong>Loading the release comparison workspace…</strong>
+      <strong>Loading versions…</strong>
     </section>
   );
 }
@@ -131,9 +128,11 @@ function CompareWorkspace() {
       setExtensionId(id);
       setProduct(nextProduct);
       setCurrent(nextCurrent);
-      const nextBaseline = chooseBaselineVersion(nextVersions, preferredFrom, nextCurrent);
+      const nextBaseline = chooseEvidenceBaseline(nextVersions, preferredFrom, nextCurrent);
       setBaseline(nextBaseline);
-      if (preferredFrom && !nextBaseline) {
+      if (preferredTo && !nextCurrent) {
+        setError(`The requested release (${preferredTo}) is unavailable in the returned version list. Choose a release to continue.`);
+      } else if (preferredFrom && !nextBaseline) {
         setError(`The requested baseline (${preferredFrom}) is unavailable for this comparison. Choose a baseline to continue.`);
       }
     } catch (cause) {
@@ -201,29 +200,24 @@ function CompareWorkspace() {
 
   const versions = product?.versions || [];
   const name = product?.extension?.display_name || extensionId || "your extension";
+  const matchesRequestedExtension = extensionId.trim().toLowerCase() === queryExtension.trim().toLowerCase();
+  const fromPin = (version: string) => matchesRequestedExtension && version === queryFrom ? queryFromScanId : "";
+  const toPin = (version: string) => matchesRequestedExtension && version === queryTo ? queryToScanId : "";
 
   return (
     <>
-      <section className="compareWorkspace" aria-labelledby="compare-workspace-title">
-        <div className="compareWorkspaceHeader">
-          <div>
-            <span className="compareStep">Extension identity</span>
-            <h2 id="compare-workspace-title">Start with the extension you are reviewing.</h2>
-          </div>
-          {product?.extension ? <span className="compareLoaded"><Check /> Package loaded</span> : null}
-        </div>
-        <form className="compareLookup" onSubmit={loadExtension}>
+      <section data-ui-controls className={styles.workspace} aria-label="Choose extension versions" aria-busy={loading || comparing}>
+        <form className={styles.lookup} onSubmit={loadExtension}>
           <label>
             <span>Publisher.extension ID</span>
             <div><Search /><input name="extension" autoComplete="off" spellCheck={false} value={extensionId} onChange={(event) => { invalidateResult(); setExtensionId(event.target.value); setProduct(null); setBaseline(""); setCurrent(""); }} placeholder="e.g. ms-python.python" /></div>
           </label>
-          <button className="button buttonDark" disabled={loading}>{loading ? <LoaderCircle className="spin" /> : "Load releases"}</button>
+          <button disabled={loading}>{loading ? <><LoaderCircle className="spin" aria-hidden="true" /> Loading releases…</> : "Load releases"}</button>
         </form>
 
         {product ? (
-          <form className="releaseSelectors" onSubmit={compareReleases}>
-            <div className="releaseSelectorIntro">
-              <span className="compareStep">Version selection</span>
+          <form className={styles.selectors} onSubmit={compareReleases}>
+            <div className={styles.identity} role="group" aria-label="Selected extension">
               <strong>{name}</strong>
               <small>{product.extension?.publisher || "Publisher not reported"} · {product.extension?.registry === "openvsx" ? "Open VSX" : "VS Marketplace"}</small>
             </div>
@@ -231,28 +225,112 @@ function CompareWorkspace() {
               <span>Comparison baseline</span>
               <select value={baseline} onChange={(event) => { invalidateResult(); setBaseline(event.target.value); }}>
                 <option value="">Choose a release</option>
-                {versions.map((item) => <option key={`from-${item.version}`} value={String(item.version)}>{item.version} {item.is_latest ? "· latest" : ""}</option>)}
+                {versions.filter(item => item.version).map((item) => <option key={`from-${item.version}`} value={item.version}>{item.version}{item.is_latest ? " · latest" : ""} · {reportedEvidence(item, fromPin(item.version || "")).label}</option>)}
               </select>
             </label>
-            <ArrowRight className="releaseArrow" aria-hidden="true" />
+            <ArrowRight className={styles.arrow} aria-hidden="true" />
             <label>
               <span>Release to inspect</span>
               <select value={current} onChange={(event) => { invalidateResult(); setCurrent(event.target.value); }}>
                 <option value="">Choose a release</option>
-                {versions.map((item) => <option key={`to-${item.version}`} value={String(item.version)}>{item.version} {item.is_latest ? "· latest" : ""}</option>)}
+                {versions.filter(item => item.version).map((item) => <option key={`to-${item.version}`} value={item.version}>{item.version}{item.is_latest ? " · latest" : ""} · {reportedEvidence(item, toPin(item.version || "")).label}</option>)}
               </select>
             </label>
-            <button className="button buttonAccent" disabled={comparing || !baseline || !current || baseline === current}>{comparing ? <LoaderCircle className="spin" /> : "Compare releases"}</button>
+            <button disabled={comparing || !baseline || !current || baseline === current}>{comparing ? <><LoaderCircle className="spin" aria-hidden="true" /> Checking evidence…</> : "Compare releases"}</button>
           </form>
+        ) : loading ? (
+          <div className={styles.hint} role="status"><span>Looking up the extension and its available release scans.</span></div>
         ) : (
-          <div className="compareEmpty productCompareEmpty"><GitCompareArrows /><strong>Choose two releases to compare.</strong><p>Load an extension to select a baseline and target version. Both need completed scan evidence before changes can be shown.</p></div>
+          <section className={styles.requirements} aria-labelledby="compare-requirements">
+            <div>
+              <h2 id="compare-requirements">No comparison loaded</h2>
+              <p className="gr:text-subtle gr:text-sm">A release delta needs evidence from two different versions of the same extension. Load the extension above to see which releases have scans listed.</p>
+              <Link href="/registry" prefetch={false}>Find an extension ID <ArrowRight size={15} aria-hidden="true"/></Link>
+            </div>
+            <ol className={styles.requirementSteps} role="list" aria-label="Comparison requirements">
+              <li><span>01 / Baseline</span><strong>Choose a release to compare against</strong><small>Completed scan required</small></li>
+              <li><span>02 / Decision release</span><strong>Choose the version to inspect</strong><small>Completed scan required</small></li>
+            </ol>
+          </section>
         )}
+        {product && !result ? <ComparisonEvidencePanel
+          extensionId={extensionId}
+          registry={product.extension?.registry}
+          versions={versions}
+          baseline={baseline}
+          current={current}
+          fromScanId={fromPin(baseline)}
+          toScanId={toPin(current)}
+        /> : null}
       </section>
 
-      {error ? <p className="compareError" role="alert"><AlertTriangle /> {error}</p> : null}
+      {error ? <p className="gr:flex gr:gap-3 gr:mt-6 gr:text-review gr:items-center" role="alert"><AlertTriangle /> {error}</p> : null}
       {result ? <ComparisonResult extensionId={result.extensionId} name={result.name} baseline={result.baseline} current={result.current} result={result.evidence} /> : null}
     </>
   );
+}
+
+function ComparisonEvidencePanel({ extensionId, registry, versions, baseline, current, fromScanId, toScanId }: {
+  extensionId: string;
+  registry?: string;
+  versions: Version[];
+  baseline: string;
+  current: string;
+  fromScanId: string;
+  toScanId: string;
+}) {
+  const left = reportedEvidence(versions.find(item => item.version === baseline), fromScanId);
+  const right = reportedEvidence(versions.find(item => item.version === current), toScanId);
+  const finishedAlternative = versions.some(item => item.version && item.version !== current && reportedEvidence(item).kind === "complete");
+  const heading = !versions.length ? "No releases listed"
+    : !current ? "Choose the target release"
+      : !baseline ? (finishedAlternative ? "Choose an analyzed baseline" : "No analyzed baseline listed")
+        : baseline === current ? "Choose two different releases"
+          : left.kind === "pinned" || right.kind === "pinned" ? "Verify the requested scans"
+            : left.kind === "complete" && right.kind === "complete" ? "Two completed scans listed"
+              : left.kind === "unavailable" || right.kind === "unavailable" ? "Comparison evidence is not complete"
+                : "Evidence availability is unverified";
+
+  const detail = !versions.length
+    ? "The returned catalog did not list any releases. Open the registry to look up another extension."
+    : !baseline && current && !finishedAlternative
+      ? "The catalog does not list another version with a completed scan. A missing listing is not proof that a scan does not exist. Choose a version to check, or inspect the selected release."
+      : "These are catalog scan states, not a verified comparison or an approval. Exact scan availability is confirmed when you select Compare releases.";
+
+  return <section className={styles.preflight} aria-labelledby="comparison-preflight">
+    <div aria-live="polite">
+      <h2 id="comparison-preflight">{heading}</h2>
+      <p className="gr:text-subtle gr:text-sm">{detail}</p>
+    </div>
+    <div className={styles.evidenceGrid}>
+      <EvidenceCard label="Baseline" version={baseline} evidence={left} extensionId={extensionId} registry={registry}/>
+      <EvidenceCard label="Decision release" version={current} evidence={right} extensionId={extensionId} registry={registry}/>
+    </div>
+    {!versions.length ? <Link href="/registry" prefetch={false}>Browse the registry <ArrowRight size={14} aria-hidden="true"/></Link> : null}
+  </section>;
+}
+
+function EvidenceCard({ label, version, evidence, extensionId, registry }: { label: string; version: string; evidence: ReportedEvidence; extensionId: string; registry?: string }) {
+  let href: string | null = null;
+  let linkLabel = "";
+  if (version && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$/.test(extensionId)) {
+    if (registry === "openvsx" || !isConcreteVersion(version)) {
+      href = registry === "openvsx" ? `/extensions/open-vsx/${encodeURIComponent(extensionId)}` : `/extensions/${encodeURIComponent(extensionId)}`;
+      linkLabel = "Open extension profile";
+    } else if (evidence.scanId) {
+      href = exactReleaseReportHref({ extensionId, version, scanId: evidence.scanId });
+      linkLabel = evidence.kind === "pinned" ? "Open requested report" : "Open listed report";
+    } else if (evidence.kind !== "pinned") {
+      href = `/extensions/${encodeURIComponent(extensionId)}/versions/${encodeURIComponent(version)}`;
+      linkLabel = "Open version summary";
+    }
+  }
+  return <article className={styles.evidenceCard} aria-label={label}>
+    <span>{label}</span>
+    <strong>{version || "Not selected"}</strong>
+    <small className={evidence.kind === "unavailable" ? styles.missing : undefined}>{version ? evidence.label : "Choose a release"}</small>
+    {href ? <Link href={href} prefetch={false} aria-label={`${linkLabel} for ${label.toLowerCase()} ${version}`}>{linkLabel} <ArrowRight size={14} aria-hidden="true"/></Link> : null}
+  </article>;
 }
 
 function ComparisonResult({ extensionId, name, baseline, current, result }: { extensionId: string; name: string; baseline: string; current: string; result: CompareResult }) {
@@ -270,7 +348,7 @@ function ComparisonResult({ extensionId, name, baseline, current, result }: { ex
     version: current,
     scanId: typeof to.scan_id === "string" ? to.scan_id : "",
   }).toString()) : null;
-  return <section className="comparisonResult productComparisonResult" aria-labelledby="comparison-result-title">
+  return <section className="comparisonResult productComparisonResult gr:bg-white gr:text-slate-900 gr:rounded-xl gr:p-5 gr:md:p-8" aria-labelledby="comparison-result-title">
     <div className="comparisonResultHeader">
       <div><span className="compareStep">Comparison result</span><h2 id="comparison-result-title">{name}<span> / release delta</span></h2><p>Comparing {baseline} with {current}. This comparison does not record an approval.</p></div>
       <div className="comparisonNext">
@@ -278,7 +356,7 @@ function ComparisonResult({ extensionId, name, baseline, current, result }: { ex
         {release ? <Link className="button buttonQuiet" href={monitorWorkspaceHref(release)}>Monitor this version</Link> : null}
       </div>
     </div>
-    {!comparable ? <div className="comparisonUnavailable productComparisonUnavailable"><AlertTriangle /><div><strong>Not comparable yet</strong><p>{String(result.reason || "Both exact releases need completed analysis before a release diff can be generated.")}</p></div></div> : null}
+    {!comparable ? <div className="comparisonUnavailable productComparisonUnavailable"><AlertTriangle /><div><strong>Not comparable yet</strong><p>{String(result.reason || "Both versions need a completed scan before you can compare them.")}</p></div></div> : null}
     <div className="releasePair">
       <ReleaseCard label="Baseline" version={baseline} data={from} extensionId={extensionId} />
       <div className="releasePairArrow" aria-hidden="true"><ArrowRight /></div>
@@ -306,7 +384,7 @@ function ReleaseCard({ label, version, data, extensionId, current = false }: { l
   const scanId = typeof data.scan_id === "string" ? data.scan_id : "";
   const href = scanId ? `/extensions/${encodeURIComponent(extensionId)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : `/extensions/${encodeURIComponent(extensionId)}/versions/${encodeURIComponent(version)}`;
   const decision = String(data.decision || "scan evidence unavailable").replaceAll("_", " ");
-  return <article className={`releaseCard ${current ? "isCurrent" : ""}`}><span>{label}</span><strong>{version}</strong><small>{decision.toUpperCase()}</small><dl><div><dt>Coverage</dt><dd>{data.coverage_percent == null ? "—" : `${String(data.coverage_percent)}%`}</dd></div><div><dt>Findings</dt><dd>{data.findings == null ? "—" : String(data.findings)}</dd></div><div><dt>Files</dt><dd>{data.files == null ? "—" : String(data.files)}</dd></div></dl><Link href={href}>{scanId ? "Open exact evidence" : "Open version summary"} <ArrowRight /></Link></article>;
+  return <article className={`releaseCard ${current ? "isCurrent" : ""}`}><span>{label}</span><strong>{version}</strong><small>{decision.toUpperCase()}</small><dl><div><dt>Coverage</dt><dd>{data.coverage_percent == null ? "—" : `${String(data.coverage_percent)}%`}</dd></div><div><dt>Findings</dt><dd>{data.findings == null ? "—" : String(data.findings)}</dd></div><div><dt>Files</dt><dd>{data.files == null ? "—" : String(data.files)}</dd></div></dl><Link href={href}>{scanId ? "Open scan report" : "Open version summary"} <ArrowRight /></Link></article>;
 }
 
 function Delta({ label, value, tone }: { label: string; value: string; tone: "quiet" | "attention" | "good" }) { return <article className={`delta ${tone}`}><span>{label}</span><strong>{value}</strong></article>; }
@@ -316,7 +394,7 @@ function DeltaGroup({ title, added, removed, changed = [], total, empty }: { tit
   const entries = [...added.map((item) => ({ item, kind: "added", symbol: "+" })), ...removed.map((item) => ({ item, kind: "removed", symbol: "−" })), ...changed.map((item) => ({ item, kind: "changed", symbol: "~" }))];
   const count = total ?? entries.length;
   const visible = expanded ? entries : entries.slice(0, 8);
-  return <article className="deltaGroup"><header><strong>{title}</strong><span>{count} changes</span></header>{entries.length ? <><div className="deltaItems">{visible.map(({ item, kind, symbol }, index) => <span className={kind} key={`${kind}-${index}`}><b aria-label={kind}>{symbol}</b>{itemLabel(item)}</span>)}</div>{entries.length > 8 ? <button type="button" className="textAction" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? "Show fewer changes" : `Show all ${entries.length} available changes`}</button> : null}{count > entries.length ? <p>{entries.length} of {count} changes included. Open the exact reports for the full evidence.</p> : null}</> : <p>{empty}</p>}</article>;
+  return <article className="deltaGroup"><header><strong>{title}</strong><span>{count} changes</span></header>{entries.length ? <><div className="deltaItems">{visible.map(({ item, kind, symbol }, index) => <span className={kind} key={`${kind}-${index}`}><b aria-label={kind}>{symbol}</b>{itemLabel(item)}</span>)}</div>{entries.length > 8 ? <button type="button" className="textAction" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? "Show fewer changes" : `Show all ${entries.length} available changes`}</button> : null}{count > entries.length ? <p>{entries.length} of {count} changes included. Open each report for the full list.</p> : null}</> : <p>{empty}</p>}</article>;
 }
 
 function changeCount(group: Record<string, unknown>) { return ["added", "removed", "changed"].reduce((total, key) => total + (typeof group[`total_${key}`] === "number" ? group[`total_${key}`] as number : array(group[key]).length), 0); }
@@ -330,7 +408,7 @@ async function fetchProduct(id: string, signal?: AbortSignal): Promise<Product> 
 
 function chooseVersion(versions: Version[], preferred: string, index: number, exclude = "") {
   if (preferred) return versions.some((item) => String(item.version) === preferred && preferred !== exclude) ? preferred : "";
-  const options = versions.map((item) => String(item.version)).filter((item) => item && item !== exclude);
+  const options = versions.map((item) => item.version || "").filter((item) => item && item !== exclude);
   return options[index] || options[0] || "";
 }
 

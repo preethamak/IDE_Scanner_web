@@ -1,9 +1,9 @@
+import { registryPublicationSections } from "./registry-publication-sections.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const sections = ["metrics", "feed", "inventory", "history", "catalog", "benchmark"];
 const chunkSize = 80_000;
 const BUILD_PATTERN = /^[0-9a-f]{40}$/i;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
@@ -53,11 +53,13 @@ export function validateRegistrySnapshot(snapshot) {
   return snapshot;
 }
 
-export function buildRegistryImportSql(snapshot, {
-  generatedAt = String(snapshot.generated_at || new Date().toISOString()),
-  createdAt = new Date().toISOString(),
-  publicationId,
-} = {}) {
+/** @param {{ generatedAt?: string, createdAt?: string, publicationId?: string }} [options] */
+export function buildRegistryImportSql(snapshot, options = {}) {
+  const {
+    generatedAt = String(snapshot.generated_at || new Date().toISOString()),
+    createdAt = new Date().toISOString(),
+    publicationId,
+  } = options;
   validateRegistrySnapshot(snapshot);
   const snapshotDigest = crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
   const id = publicationId || `registry-${Date.now()}-${snapshotDigest.slice(0, 16)}`;
@@ -65,8 +67,10 @@ export function buildRegistryImportSql(snapshot, {
     `INSERT INTO registry_publications (id, generated_at, created_at) VALUES (${sql(id)}, ${sql(generatedAt)}, ${sql(createdAt)});`,
   ];
 
-  for (const section of sections) {
-    chunks(snapshot[section]).forEach((payload, chunkIndex) => {
+  // Stage all metadata, including the bounded header and each exact
+  // extension summary, before flipping the immutable generation pointer.
+  for (const [section, value] of registryPublicationSections(snapshot)) {
+    chunks(value).forEach((payload, chunkIndex) => {
       statements.push(
         `INSERT INTO registry_section_chunks_v2 (publication_id, section, chunk_index, generated_at, payload) VALUES (${sql(id)}, ${sql(section)}, ${chunkIndex}, ${sql(generatedAt)}, ${sql(payload)});`,
       );

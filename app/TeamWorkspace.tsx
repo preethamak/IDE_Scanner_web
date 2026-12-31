@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import EntryShell from "./account/EntryShell";
+import entryStyles from "./account/EntryShell.module.css";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -19,6 +21,7 @@ import {
   Inbox,
   KeyRound,
   LayoutDashboard,
+  ListChecks,
   Laptop,
   LogOut,
   Menu,
@@ -35,6 +38,7 @@ import {
   X,
 } from "lucide-react";
 import BrandMark from "@/app/BrandMark";
+import { WorkspaceLoading } from "@/app/workspace/views/WorkspaceChrome";
 import ExtensionSearch from "@/app/ExtensionSearch";
 import ReleaseEventQueue from "@/app/ReleaseEventQueue";
 import NotificationCenter from "@/app/workspace/NotificationCenter";
@@ -227,6 +231,7 @@ export default function TeamWorkspace(
   props: { initialExtension?: string; focus?: "workspace" | "monitor" } = {},
 ) {
   const router = useRouter();
+  const pathname = usePathname();
   const db = useMemo(() => browserDb(), []);
   const registryHref = props.initialExtension
     ? `/extensions/${encodeURIComponent(props.initialExtension)}`
@@ -236,6 +241,7 @@ export default function TeamWorkspace(
     const params = new URLSearchParams(search);
     return { release: readExactReleaseIntent(search), intent: params.get("intent"), view: params.get("view"), scanId: params.get("scanId") || "" };
   });
+  const requestedView = entry.view === "settings" ? "settings" : nav.find(([id]) => id === entry.view)?.[0];
   const pinnedRelease = entry.intent === "monitor" ? entry.release : null;
   const [monitorState, setMonitorState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [monitorError, setMonitorError] = useState("");
@@ -246,7 +252,7 @@ export default function TeamWorkspace(
   const [teams, setTeams] = useState<Team[]>([]);
   const [activeTeamId, setActiveTeamId] = useState("");
   const [view, setView] = useState<View>(
-    entry.view === "inbox" ? "inbox" : entry.view === "decisions" ? "decisions" : props.focus === "monitor" ? "extensions" : "overview",
+    requestedView || (props.focus === "monitor" ? "extensions" : "overview"),
   );
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
@@ -494,19 +500,22 @@ export default function TeamWorkspace(
         ...headers,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, onboarding: true }),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok)
       throw new Error(String(body.error || "Workspace creation failed."));
-    try { window.localStorage.setItem(`guardrails:setup:${body.id}`, "workspace-created"); }
-    catch { /* Setup also persists in the URL when browser storage is unavailable. */ }
-    const setupParams = new URLSearchParams(window.location.search);
-    setupParams.set("setup", String(body.id));
-    window.history.replaceState(null, "", `${window.location.pathname}?${setupParams}`);
-    setTeams((current) => [body, ...current]);
+    if (!body.reused) trackProductEvent({name: "workspace_created", source_route: "/workspace"});
+    const profile = await fetch("/api/profile", {
+      method: "PATCH", headers: { ...headers, "Content-Type": "application/json" }, body: "{}",
+    });
+    if (!profile.ok) {
+      const error = await profile.json().catch(() => ({}));
+      throw new Error(error.error || "Your workspace was saved. Try again to finish setup.");
+    }
+    setTeams([body]);
     setActiveTeamId(body.id);
-    setSetupTeamId(body.id);
+    setSetupTeamId("");
   }
   async function saveDecision(
     decision: QueueDecision,
@@ -953,6 +962,7 @@ export default function TeamWorkspace(
             <button
               key={id}
               className={view === id ? styles.navActive : ""}
+              aria-current={view === id ? "page" : undefined}
               onClick={() => {
                 setView(id);
                 setMobileNav(false);
@@ -965,6 +975,10 @@ export default function TeamWorkspace(
               ) : null}
             </button>
           ))}
+          <Link href="/workspace/multi-scanning" className={pathname === "/workspace/multi-scanning" ? styles.navActive : ""}>
+            <ListChecks />
+            <span>Multi-extension scanning</span>
+          </Link>
         </nav>
         <div className={styles.sidebarBottom}>
           <button
@@ -1036,9 +1050,9 @@ export default function TeamWorkspace(
             <button
               onClick={() => void downloadEnterprisePolicy()}
               disabled={policyExportState === "loading"}
-              title="Download the deny-by-default enterprise policy"
+              aria-label="Download policy" title="Download the deny-by-default enterprise policy"
             >
-              <Download /> {policyExportState === "loading" ? "Preparing…" : policyExportState === "error" ? "Retry policy" : "Deploy policy"}
+              <Download /> {policyExportState === "loading" ? "Preparing…" : policyExportState === "error" ? "Retry policy" : "Download policy"}
             </button>
           </div>
         </header>
@@ -1276,22 +1290,6 @@ function WorkspaceSwitcher({
     </div>
   );
 }
-function WorkspaceLoading() {
-  return (
-    <main className={styles.loading}>
-      <div className={styles.loadingBrand}>
-        <BrandMark />
-        <strong>GuardRails</strong>
-      </div>
-      <div>
-        <span />
-        <span />
-        <span />
-      </div>
-      <p>Preparing your security workspace…</p>
-    </main>
-  );
-}
 function WorkspaceOnboarding({
   email,
   onCreate,
@@ -1306,70 +1304,36 @@ function WorkspaceOnboarding({
   const [error, setError] = useState("");
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (saving) return;
     setSaving(true);
     setError("");
     try {
-      await onCreate(name.trim());
+      await onCreate(name.trim() || "My workspace");
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not create workspace.",
-      );
+      setError(cause instanceof Error ? cause.message : "Could not create workspace.");
       setSaving(false);
     }
   }
   return (
-    <main className={styles.onboarding}>
-      <header>
-        <div>
-          <BrandMark />
-          <strong>GuardRails</strong>
-        </div>
-        <button onClick={() => void onSignOut()}>
-          <LogOut /> Sign out
-        </button>
-      </header>
-      <section>
-        <span className={styles.step}>Step 1 of 2</span>
-        <div className={styles.onboardingIcon}>
-          <ShieldCheck />
-        </div>
-        <h1>Set up your first release review.</h1>
-        <p>
-          Name the workspace, then choose the first exact extension release you
-          want to monitor. You can invite reviewers later.
-        </p>
+    <EntryShell>
+      <section aria-label="Workspace setup">
+        <h1>Create a workspace</h1>
+        <p>{email}</p>
         <form onSubmit={submit}>
-          <label>
-            Workspace name
-            <input
-              autoFocus
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Acme Engineering"
-              maxLength={80}
-            />
+          <label>Workspace name (optional)
+            <input className={entryStyles.field} value={name} onChange={e => setName(e.target.value)}
+              placeholder="My workspace" maxLength={80} />
           </label>
-          <button disabled={saving || !name.trim()}>
-            {saving ? "Creating workspace…" : "Continue"}
-            <ArrowRight />
+          <button className={entryStyles.action + " " + entryStyles.primary} disabled={saving}>
+            {saving ? "Creating workspace…" : "Create workspace"} <ArrowRight />
           </button>
-          {error ? <small>{error}</small> : null}
+          {error && <p className={entryStyles.error} role="alert">{error}</p>}
+          <Link className={entryStyles.quiet} href="/registry">Browse extensions instead</Link>
+          <Link className={entryStyles.quiet} href="/workspace/multi-scanning">Open multi-extension scanning</Link>
         </form>
-        <div className={styles.onboardingPromise}>
-          <span>
-            <CheckCircle2 /> Exact release baselines
-          </span>
-          <span>
-            <CheckCircle2 /> Meaningful change alerts
-          </span>
-          <span>
-            <CheckCircle2 /> Auditable team decisions
-          </span>
-        </div>
-        <small>Signed in as {email}</small>
+        <button className={entryStyles.quiet} disabled={saving} onClick={() => void onSignOut()}>Sign out</button>
       </section>
-    </main>
+    </EntryShell>
   );
 }
 
@@ -1425,8 +1389,10 @@ function WorkspaceSetup({
       const payload: Record<string, string> = {
         extension_id: pinnedRelease?.extensionId || selected!.extension_id,
         version: pinnedRelease?.version || selected!.version,
-        registry: selected?.registry || "vs-marketplace",
       };
+      // An exact pinned report carries its own registry identity. Do not
+      // silently force Marketplace when the selected source is unknown.
+      if (!pinnedRelease && selected?.registry) payload.registry = selected.registry;
       if (scan?.id) payload.baseline_scan_id = String(scan.id);
       let response = await fetch(
         `/api/teams/${encodeURIComponent(team.id)}/watchlist`,
@@ -1549,6 +1515,7 @@ function WorkspaceSetup({
               ) : null}
               <SetupError error={error} />
               <footer>
+                <button disabled={saving} onClick={() => void onComplete()}>Skip for now</button>
                 <button
                   disabled={(!selected && !pinnedRelease) || saving}
                   onClick={() => void addExtension()}
@@ -1711,8 +1678,8 @@ function Overview({
         <div className={styles.focusGlow} aria-hidden="true"><i /><i /><i /></div>
         <PageTitle
           eyebrow="Release pulse"
-          title={loading ? "Loading release reviews." : decisions.length ? `${decisions.length} ${decisions.length === 1 ? "release needs" : "releases need"} a decision.` : !watches.length ? "Monitor your first extension." : "Nothing urgent. Keep shipping."}
-          copy={`Good ${greeting()}, ${team.name}. Exact releases stay attached to every call.`}
+          title={loading ? "Loading release reviews." : decisions.length ? `${decisions.length} ${decisions.length === 1 ? "release needs" : "releases need"} a decision.` : !watches.length ? "Your workspace is ready." : "No releases need review."}
+          copy={`${team.name}`}
           action={
             <div className={styles.overviewActions}>
               {!loading && !sampleMode && !decisions.length && !watches.length ? (
@@ -1732,13 +1699,6 @@ function Overview({
             </div>
           }
         />
-        <div className={styles.signalConstellation} aria-label="Workspace signal summary">
-          <span><Radar /><b>{loading ? "—" : watches.length}</b><small>watched</small></span>
-          <i />
-          <span><ClipboardCheck /><b>{loading ? "—" : decisions.length}</b><small>to decide</small></span>
-          <i />
-          <span><ShieldCheck /><b>{failed ? "Check" : health.status === "healthy" ? "Current" : "Waiting"}</b><small>monitoring</small></span>
-        </div>
       </section>
       <section className={styles.metrics} aria-label="Workspace measurements">
         <Metric
@@ -3337,10 +3297,7 @@ function initials(value: string) {
       .join("") || "GR"
   );
 }
-function greeting() {
-  const hour = new Date().getHours();
-  return hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
-}
+
 function humanize(value: string) {
   return value
     .replaceAll("_", " ")

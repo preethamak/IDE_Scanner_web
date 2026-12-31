@@ -2,7 +2,13 @@ import { expect, test, type Route } from "@playwright/test";
 
 const product = (id = "example.first") => ({
   extension: { id, display_name: id === "example.first" ? "First extension" : "Second extension", publisher: "Example", registry: "vs-marketplace" },
-  versions: ["3.0.0", "2.0.0", "1.0.0"].map((version) => ({ version, latest_scan_id: `scan-${id}-${version}` })),
+  // These identity/race tests model releases with a listed completed scan.
+  // Unknown metadata is exercised separately by the evidence preflight tests.
+  versions: ["3.0.0", "2.0.0", "1.0.0"].map((version, index) => ({
+    version,
+    scan_state: "complete",
+    latest_scan_id: `${id === "example.first" ? "aaaaaaaa" : "bbbbbbbb"}-0000-4000-8000-00000000000${index + 1}`,
+  })),
 });
 
 function comparison(from: string, to: string) {
@@ -96,10 +102,10 @@ test("a slow extension lookup cannot overwrite a different loaded extension", as
   await expect.poll(() => oldStarted).toBe(true);
   await page.getByLabel("Publisher.extension ID").fill("example.second");
   await page.getByRole("button", { name: "Load releases", exact: true }).click();
-  await expect(page.locator(".releaseSelectorIntro")).toContainText("Second extension");
+  await expect(page.getByRole("group", { name: "Selected extension" })).toContainText("Second extension");
   releaseOld?.();
   await expect.poll(() => oldFinished).toBe(true);
-  await expect(page.locator(".releaseSelectorIntro")).toContainText("Second extension");
+  await expect(page.getByRole("group", { name: "Selected extension" })).toContainText("Second extension");
   await expect(page.getByLabel("Publisher.extension ID")).toHaveValue("example.second");
 });
 
