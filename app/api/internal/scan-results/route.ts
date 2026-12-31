@@ -8,7 +8,7 @@ import { serviceDb } from "@/lib/supabase";
 import { cloudflarePrivateAvailable, failCloudflareScan, saveCloudflareScanResult } from "@/lib/cloudflareDeepScan";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { privateDb } from "@/lib/cloudflarePrivate";
-import { freshScanGenerationId, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
+import { freshScanGenerationId, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 import { reconcileBatchJob } from "@/lib/multiScan/callbacks";
 import { startBatchAdmission } from "@/lib/multiScan/admission";
 
@@ -128,7 +128,7 @@ export async function POST(request: Request) {
         const db = privateDb();
         // This field is inside the already authenticated callback bytes.
         // A previous generation cannot conclude a fresh writer's job.
-        if (payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+        if (!freshScanRequestOriginMatches(request) || payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
         // Current generation is authoritative. An absent or unclaimed job
         // is not a worker failure and must never trigger a historical lookup.
         const state = await db.prepare("SELECT j.status,r.scan_id FROM app_scan_jobs j LEFT JOIN app_scan_reports r ON r.job_id=j.id WHERE j.id=? LIMIT 1")
