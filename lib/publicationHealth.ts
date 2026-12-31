@@ -3,6 +3,7 @@ import { cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { privateDb } from "@/lib/cloudflarePrivate";
 import { getCloudflareRegistrySection } from "@/lib/cloudflareRegistry";
 import { serviceDb } from "@/lib/supabase";
+import { D1_SCAN_JOB_STATUSES, D1_NOTIFICATION_DELIVERY_STATUSES, verifiedTerminalSampleCounts } from "@/lib/terminalSampleCounts";
 
 export type PublicationHealth = {
   healthy: boolean;
@@ -165,8 +166,8 @@ async function getCloudflarePublicationHealth(): Promise<PublicationHealth> {
   const newestScanAt = releaseId
     ? (reports?.newest_scan_at ? String(reports.newest_scan_at) : null)
     : registryFallback?.newest_scan_at || null;
-  const jobRows = jobs.results || [];
-  const deliveryRows = deliveries.results || [];
+  const jobRows = verifiedTerminalSampleCounts(jobs, D1_SCAN_JOB_STATUSES);
+  const deliveryRows = verifiedTerminalSampleCounts(deliveries, D1_NOTIFICATION_DELIVERY_STATUSES);
   return evaluatePublicationHealth({
     active_release: release ? {
       id: String(release.id),
@@ -178,7 +179,7 @@ async function getCloudflarePublicationHealth(): Promise<PublicationHealth> {
     newest_scan_at: newestScanAt,
     runner_status: runner.status,
     runner_last_seen_at: runner.last_seen_at,
-    scan_failure_rate: failureRateFromCounts(jobRows.map((row) => ({ status: row.status, count: row.count })), "complete", ["failed"]),
-    notification_failure_rate: failureRateFromCounts(deliveryRows.map((row) => ({ status: row.status, count: row.count })), "sent", ["failed", "dead_letter"]),
+    scan_failure_rate: failureRateFromCounts(jobRows, "complete", ["failed"]),
+    notification_failure_rate: failureRateFromCounts(deliveryRows, "sent", ["failed", "dead_letter"]),
   });
 }
