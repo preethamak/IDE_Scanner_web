@@ -9,9 +9,16 @@ import { cloudflareGuestTrialStatus, cloudflarePrivateAvailable, cloudflareScanP
 import { newSessionToken, privateDb } from "@/lib/cloudflarePrivate";
 import { guestTrialCookie, guestTrialToken, getSupabaseGuestJobForRelease, newGuestTrialToken, supabaseGuestTrialStatus } from "@/lib/supabaseGuestTrial";
 import { DeepScanUnsupportedError } from "@/lib/deepScanSupport";
+import { classifyD1ScanQueueError, isD1ProviderError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function scanStorageFailure(error: unknown) {
+  if (!isD1ProviderError(error)) return null;
+  const response = scanQueueFailureResponse(classifyD1ScanQueueError(error));
+  return NextResponse.json(response.body, { status: response.status, headers: response.headers });
+}
 
 async function cloudflareAuthenticatedUser(request: Request) {
   try {
@@ -105,6 +112,8 @@ export async function GET(request: Request) {
       ? NextResponse.json(await scanProgressPayload(service, result.data))
       : new NextResponse(null, { status: 204 });
   } catch (error) {
+    const storage = scanStorageFailure(error);
+    if (storage) return storage;
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Scan lookup failed." },
       { status: 400 },
@@ -178,6 +187,8 @@ export async function POST(request: Request) {
         },
         { status: 503 },
       );
+    const storage = scanStorageFailure(error);
+    if (storage) return storage;
     const message =
       error instanceof Error
         ? error.message
