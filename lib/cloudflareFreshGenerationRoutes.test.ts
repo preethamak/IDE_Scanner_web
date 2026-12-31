@@ -1,0 +1,359 @@
+import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const harness = vi.hoisted(() => ({
+  context: vi.fn(),
+  supabase: vi.fn(() => { throw new Error("Compatibility provider must not be accessed"); }),
+  dispatch: vi.fn(() => { throw new Error("Existing scanner workflow must not be dispatched"); }),
+}));
+vi.mock("@opennextjs/cloudflare", () => ({ getCloudflareContext: harness.context }));
+vi.mock("server-only", () => ({}));
+vi.mock("next/cache", () => ({ unstable_cache: (fn: unknown) => fn }));
+vi.mock("@/lib/supabase", () => ({ publicDb: harness.supabase, serviceDb: harness.supabase, userDb: harness.supabase }));
+vi.mock("@/lib/supabaseServer", () => ({ serverDb: harness.supabase }));
+vi.mock("@/lib/supabaseRuntime", () => ({ runtimeSupabase: harness.supabase, runtimeServiceDb: harness.supabase }));
+vi.mock("@/lib/cloudflareGithubDispatch", () => ({ dispatchGithubDeepScan: harness.dispatch }));
+vi.mock("@/lib/cloudflareRegistry", () => ({
+  getCloudflareRegistryProduct: vi.fn(async () => ({ extension: { id: "publisher.extension" } })),
+  getCloudflareRegistryCatalogExtension: vi.fn(async () => null),
+  getCloudflareRegistryExtensionMetadata: vi.fn(async () => ({ source: "legacy", metadata: null })),
+  getCloudflareRegistrySection: vi.fn(async () => null),
+}));
+vi.mock("@/lib/publicRegistrySnapshot", () => ({
+  getPublicRegistrySnapshot: vi.fn(async () => null), getPublicRegistryProduct: vi.fn(async () => null),
+}));
+vi.mock("@/lib/cloudflareReportObjectBucket", () => ({ reportObjectBucket: () => undefined, writableReportObjectBucket: () => undefined }));
+vi.mock("@/lib/admin/reportNotices", () => ({ attachReportNotice: async (product: unknown) => product, reportNotice: async () => null }));
+vi.mock("@/lib/scanIngest", () => ({
+  incompleteArtifactReason: harness.supabase, ingestScanBundle: harness.supabase,
+}));
+
+import { POST as enqueue } from "@/app/api/internal/scan-jobs/enqueue/route";
+import { POST as claim } from "@/app/api/internal/scan-jobs/claim/route";
+import { POST as callback } from "@/app/api/internal/scan-results/route";
+import { POST as publicIntake, GET as publicProgress } from "@/app/api/deep-scans/route";
+import { GET as jobProgress } from "@/app/api/deep-scans/[id]/route";
+import { GET as exactReport } from "@/app/api/extensions/[id]/versions/[version]/scans/[scanId]/route";
+import { privateDb, sessionHash } from "./cloudflarePrivate";
+import { dispatchCloudflareDeepScan } from "./cloudflareDeepScan";
+import { getDeepScanHealth } from "./deepScanHealth";
+
+type Value = string | number | null;
+type Row = Record<string, Value>;
+type FixtureDb = {
+  exec(sql: string): void;
+  close(): void;
+  prepare(sql: string): { get(...values: Value[]): Row | undefined; all(...values: Value[]): Row[]; run(...values: Value[]): { changes: number } };
+};
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: new (name: string) => FixtureDb };
+const migrations = ["0003_private_guardrails.sql", "0005_guest_deep_scan_trials.sql", "0011_scan_runner_status.sql",
+  "0012_scan_publication_releases.sql", "0013_publication_accuracy_gate.sql", "0014_scan_report_previews.sql", "0015_scan_report_chunks.sql"];
+const ts = "2026-12-01T00:00:00.000Z";
+const artifactSha = "d".repeat(64);
+const build = "a".repeat(40);
+const generation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const previousGeneration = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const previousJob = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+const legacyJob = "bbbbbbbb-1111-4111-8111-bbbbbbbbbbbb";
+const runnerSecret = "fixture-runner-only";
+const callbackSecret = "fixture-callback-only";
+const extension = "publisher.extension";
+const memberToken = "gr_fixture-member-not-real";
+const otherToken = "gr_fixture-other-not-real";
+const origin = "https://testui.abscissa.dev";
+
+let current: FixtureDb, previous: FixtureDb, legacy: FixtureDb, env: Record<string, unknown>;
+let previousHandle: ReturnType<typeof asD1>, legacyHandle: ReturnType<typeof asD1>, currentHandle: ReturnType<typeof asD1>;
+
+function db() {
+  const fixture = new DatabaseSync(":memory:");
+  fixture.exec("PRAGMA foreign_keys=ON");
+  for (const name of migrations) fixture.exec(readFileSync(new URL(`../d1/migrations/${name}`, import.meta.url), "utf8"));
+  return fixture;
+}
+function asD1(fixture: FixtureDb) {
+  const prepare = vi.fn((sql: string) => {
+    const bind = (...values: Value[]) => ({
+      first: async () => fixture.prepare(sql).get(...values) ?? null,
+      all: async () => ({ results: fixture.prepare(sql).all(...values) }),
+      run: async () => ({ success: true, results: [], meta: { changes: fixture.prepare(sql).run(...values).changes } }),
+    });
+    return { bind, ...bind() };
+  });
+  return { prepare, batch: vi.fn(async (statements: { run(): Promise<unknown> }[]) => {
+    fixture.exec("BEGIN");
+    try {
+      const result = [];
+      for (const statement of statements) result.push(await statement.run());
+      fixture.exec("COMMIT");
+      return result;
+    } catch (error) { fixture.exec("ROLLBACK"); throw error; }
+  }) };
+}
+const isolatedOtherBinding = () => ({ prepare: vi.fn(() => { throw Error("Unexpected other binding"); }), batch: vi.fn(() => { throw Error("Unexpected other binding"); }) });
+function user(fixture: FixtureDb, id: string, subject: string, token?: string) {
+  fixture.prepare("INSERT INTO app_users(id,email,provider_subject,created_at,updated_at) VALUES(?,?,?,?,?)").run(id, id + "@fixture.invalid", subject, ts, ts);
+  if (token) fixture.prepare("INSERT INTO app_sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)").run(sessionHash(token), id, "2099-01-01T00:00:00.000Z", ts);
+}
+function archiveReport(fixture: FixtureDb, job: string, scan: string, owner: string) {
+  fixture.prepare("INSERT INTO app_scan_jobs(id,extension_id,version,scan_purpose,status,expected_scanner_build,created_at,updated_at) VALUES(?,?,?,'user_request','complete',?,?,?)").run(job, extension, "1.0.0", build, ts, ts);
+  fixture.prepare("INSERT INTO app_scan_job_subscribers(job_id,user_id,created_at) VALUES(?,?,?)").run(job, owner, ts);
+  fixture.prepare("INSERT INTO app_scan_reports(scan_id,job_id,extension_id,version,artifact_sha256,report_json,created_at) VALUES(?,?,?,?,?,?,?)").run(scan, job, extension, "1.0.0", artifactSha, JSON.stringify(validBundle()), ts);
+}
+function validBundle() {
+  return {
+    metadata: {
+      schema_version: "2.3",
+      profile: "deep",
+      scanner_version: "engine-1",
+      scanner_build: build,
+      ruleset_version: "rules-1",
+      policy_version: "3.0.0",
+      intelligence_snapshot: {
+        dynamic_sandbox: {
+          status: "executed",
+          execution: "controlled-bubblewrap",
+          runtime_policy: "capability-gated-v1",
+          executed: true,
+          external_syscall_trace: false,
+          external_syscall_trace_available: true,
+        },
+        extension_advisories: {
+          status: "completed",
+          snapshot_version: "2026-09-22.1",
+          sha256: "e".repeat(64),
+        },
+        registry: {
+          sha256: "c".repeat(64),
+          payload: { findings: [], errors: [] },
+        },
+      },
+    },
+    extensions: [{
+      extension_id: "publisher.extension",
+      version: "1.0.0",
+      score_schema_version: "2",
+      analysis_status: "complete",
+      decision: "allow",
+      artifact_identity: { extension_id: "publisher.extension", version: "1.0.0", sha256: artifactSha },
+      analysis_coverage: {
+        status: "complete",
+        executable_file_coverage_percent: 100,
+        required_providers_complete: true,
+          providers: {
+            dynamic_sandbox: {
+            status: "not-applicable",
+            execution: "policy-gated",
+            executed: false,
+            required: false,
+            policy: "capability-gated-v1",
+              external_syscall_trace: false,
+            },
+            extension_advisories: {
+              status: "completed",
+              required: true,
+              snapshot_version: "2026-09-22.1",
+              sha256: "e".repeat(64),
+            },
+          },
+      },
+    }],
+  };
+}
+
+function jobRequest(body: Record<string, unknown>, authorized = true) {
+  return new Request(origin + "/api/internal/scan-jobs", {
+    method: "POST", headers: { Authorization: "Bearer " + (authorized ? runnerSecret : "bad"), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+function signedCallback(body: Record<string, unknown>, signed = true) {
+  const bytes = JSON.stringify(body);
+  return new Request(origin + "/api/internal/scan-results", {
+    method: "POST", headers: { "Content-Type": "application/json", "x-ide-scanner-signature": signed ? createHmac("sha256", callbackSecret).update(bytes).digest("hex") : "bad" },
+    body: bytes,
+  });
+}
+const canonicalJob = { extension_id: extension, version: "1.0.0", scan_purpose: "public_intelligence", registry: "vs-marketplace", scanner_build: build, target_platform: "universal" };
+function claimInput(jobId?: string) { return { runner_id: "fixture-runner", github_sha: build, github_run_id: 7, ...(jobId ? { job_id: jobId } : {}) }; }
+function exactRead(scanId: string, token?: string) {
+  return exactReport(new Request(origin + "/api/report", { headers: token ? { Authorization: "Bearer " + token } : undefined }), {
+    params: Promise.resolve({ id: extension, version: "1.0.0", scanId }),
+  });
+}
+function count(fixture: FixtureDb, table: "app_scan_jobs" | "app_scan_reports" | "app_scan_job_events") {
+  return fixture.prepare("SELECT count(*) AS n FROM " + table).get()?.n;
+}
+function snapshot(fixture: FixtureDb) {
+  return {
+    jobs: fixture.prepare("SELECT * FROM app_scan_jobs ORDER BY id").all(),
+    reports: fixture.prepare("SELECT * FROM app_scan_reports ORDER BY scan_id").all(),
+    event: fixture.prepare("SELECT * FROM app_scan_job_events ORDER BY id").all(),
+    runner: fixture.prepare("SELECT * FROM app_scan_runner_status ORDER BY id").all(),
+  };
+}
+let previousSnapshot: ReturnType<typeof snapshot>, legacySnapshot: ReturnType<typeof snapshot>;
+beforeEach(() => {
+  current = db(); previous = db(); legacy = db();
+  user(current, "member", "member-subject", memberToken);
+  user(current, "other", "other-subject", otherToken);
+  user(previous, "previous-member", "member-subject");
+  user(legacy, "legacy-member", "member-subject");
+  archiveReport(previous, previousJob, "previous-scan", "previous-member");
+  archiveReport(legacy, legacyJob, "legacy-scan", "legacy-member");
+  // An actual historical writer job must not be claimable through current.
+  previous.prepare("INSERT INTO app_scan_jobs(id,extension_id,version,scan_purpose,status,expected_scanner_build,created_at,updated_at) VALUES('cccccccc-1111-4111-8111-cccccccccccc',?,?,'user_request','queued',?,?,?)").run(extension,"0.9.0",build,ts,ts);
+  previousSnapshot = snapshot(previous); legacySnapshot = snapshot(legacy);
+  previous.exec("PRAGMA query_only=ON"); legacy.exec("PRAGMA query_only=ON");
+  currentHandle = asD1(current); previousHandle = asD1(previous); legacyHandle = asD1(legacy);
+  env = {
+    ABSCISSA_FRESH_SCAN_GENERATION: "1", ABSCISSA_SCAN_GENERATION_ID: generation, NEXT_PUBLIC_SITE_URL: origin,
+    ABSCISSA_SCAN_DATA: currentHandle, ABSCISSA_PREVIOUS_SCAN_DATA: previousHandle, ABSCISSA_LEGACY_SCAN_DATA: legacyHandle,
+    ABSCISSA_REGISTRY: isolatedOtherBinding(), ABSCISSA_AGENT_DATA: isolatedOtherBinding(),
+    SCAN_RUNNER_SECRET: runnerSecret, SCAN_CALLBACK_SECRET: callbackSecret,
+    MULTI_SCAN_ENABLED: "false", ABSCISSA_PREPARED_REPORT_OBJECT_WRITES: "0",
+  };
+  harness.context.mockReset().mockImplementation(() => ({ env }));
+  harness.supabase.mockClear(); harness.dispatch.mockClear();
+  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("No remote requests in offline generation rehearsal"); }));
+});
+afterEach(() => {
+  expect(snapshot(previous)).toEqual(previousSnapshot);
+  expect(snapshot(legacy)).toEqual(legacySnapshot);
+  expect(harness.supabase).not.toHaveBeenCalled();
+  expect(harness.dispatch).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  current.close(); previous.close(); legacy.close();
+  vi.unstubAllEnvs(); vi.unstubAllGlobals();
+});
+
+describe("fresh scan generation through actual authenticated route entry points (offline only)", () => {
+  it("creates canonical work, claims and stores only in current; exact public access still requires attested membership", async () => {
+    const created = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
+    expect(created.status).toBe(200);
+    const queued = await created.json();
+    expect(queued).toMatchObject({ scan_generation: generation, jobs: [{ extension_id: extension, version: "1.0.0", status: "queued" }] });
+    const job = queued.jobs[0].id;
+    expect(count(current, "app_scan_jobs")).toBe(1);
+    const notClaimed = await callback(signedCallback({ job_id: job, scan_generation: generation, bundle: validBundle() }));
+    expect(notClaimed.status).toBe(409);
+    expect(await notClaimed.json()).toMatchObject({ code: "scan_job_not_claimed" });
+    const beforeClaim = snapshot(current);
+    const staleClaim = await claim(jobRequest({ ...claimInput(job), scan_generation: previousGeneration }));
+    expect(staleClaim.status).toBe(409);
+    expect(JSON.stringify(await staleClaim.json())).not.toContain(generation);
+    expect(snapshot(current)).toEqual(beforeClaim);
+    const claimed = await claim(jobRequest({ ...claimInput(job), scan_generation: generation }));
+    expect(claimed.status).toBe(200);
+    expect(await claimed.json()).toMatchObject({ id: job, extension_id: extension, version: "1.0.0", scan_generation: generation, callback_url: origin + "/api/internal/scan-results" });
+    const beforeCallback = snapshot(current);
+    for (const wrongGeneration of [undefined, previousGeneration, generation.toUpperCase()]) {
+      const mismatch = await callback(signedCallback({ job_id: job, scan_generation: wrongGeneration, error: "stale generation" }));
+      expect(mismatch.status).toBe(409);
+      expect(await mismatch.json()).toMatchObject({ code: "scan_generation_mismatch" });
+      expect(snapshot(current)).toEqual(beforeCallback);
+    }
+    const saved = await callback(signedCallback({ job_id: job, scan_generation: generation, bundle: validBundle() }));
+    expect(saved.status).toBe(200);
+    const result = await saved.json();
+    const scanId = result.scan_id;
+    expect(scanId).toEqual(expect.any(String));
+    expect(count(current, "app_scan_reports")).toBe(1);
+    expect(current.prepare("SELECT status,expected_scanner_build FROM app_scan_jobs WHERE id=?").get(job)).toMatchObject({ status: "complete", expected_scanner_build: build });
+    const committed = snapshot(current);
+    expect(await (await callback(signedCallback({ job_id: job, scan_generation: generation, bundle: validBundle() }))).json()).toEqual(result);
+    expect(await (await callback(signedCallback({ job_id: job, scan_generation: generation, error: "late error" }))).json()).toMatchObject({ status: "complete", scan_id: scanId });
+    expect(snapshot(current)).toEqual(committed);
+    expect((await exactRead(scanId)).status).toBe(404);
+    // Fixture-only membership simulates an independently attested activation;
+    // this is not a test or implementation of live publication.
+    current.prepare("INSERT INTO app_scan_publication_releases(id,policy_version,ruleset_version,score_schema_version,scanner_build,expected_reports,report_count_at_activation,active,created_at,activated_at,accuracy_gate_corpus_id,accuracy_gate_corpus_version,accuracy_gate_sha256) VALUES('fixture-release','3.0.0','rules-1','2',?,1,1,1,?,?,'fixture-corpus','1',?)").run(build,ts,ts,artifactSha);
+    current.prepare("INSERT INTO app_scan_publication_release_reports(release_id,scan_id,extension_id,version,artifact_sha256) VALUES('fixture-release',?,?,?,?)").run(scanId,extension,"1.0.0",artifactSha);
+    const exact = await exactRead(scanId);
+    expect(exact.status).toBe(200);
+    expect(await exact.json()).toMatchObject({ scan: { id: scanId, artifact_sha256: artifactSha } });
+  });
+
+  it("keeps archive-only jobs and reports read-only with exact ACL; rejects an unknown callback as absent, not a fake failure acknowledgement", async () => {
+    const before = snapshot(current);
+    const absent = await callback(signedCallback({ job_id: previousJob, scan_generation: generation, error: "old job" }));
+    expect(absent.status).toBe(404);
+    expect(snapshot(current)).toEqual(before);
+    const oldQueued = await claim(jobRequest({ ...claimInput("cccccccc-1111-4111-8111-cccccccccccc"), scan_generation: generation }));
+    expect(oldQueued.status).toBe(204);
+    expect(count(current,"app_scan_jobs")).toBe(0);
+    for (const id of ["previous-scan", "legacy-scan"]) {
+      const allowed = await exactRead(id, memberToken);
+      expect(allowed.status).toBe(200);
+      expect(await allowed.json()).toMatchObject({ scan: { id, artifact_sha256: artifactSha } });
+      expect((await exactRead(id, otherToken)).status).toBe(404);
+      expect((await exactRead(id)).status).toBe(404);
+    }
+    expect((await exactRead("missing", memberToken)).status).toBe(404);
+    expect(previousHandle.batch).not.toHaveBeenCalled();
+    expect(legacyHandle.batch).not.toHaveBeenCalled();
+  });
+
+  it("misconfiguration and aliasing stop before any Supabase or archive fallback, even for a signed current callback", async () => {
+    const pristine = snapshot(current);
+    const good = env;
+    for (const bad of [
+      { ...good, ABSCISSA_SCAN_GENERATION_ID: "" },
+      { ...good, NEXT_PUBLIC_SITE_URL: "https://abscissa.dev" },
+      { ...good, ABSCISSA_PREVIOUS_SCAN_DATA: undefined },
+      { ...good, ABSCISSA_LEGACY_SCAN_DATA: currentHandle },
+      { ...good, ABSCISSA_REGISTRY: currentHandle },
+    ]) {
+      env = bad;
+      expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }))).status).toBe(503);
+      expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }))).status).toBe(503);
+      expect((await callback(signedCallback({ job_id: previousJob, scan_generation: generation, error: "failure" }))).status).toBe(503);
+      expect((await publicIntake(jobRequest({ extension_id: extension }))).status).toBe(503);
+      expect((await publicProgress(new Request(origin + "/api/deep-scans?extension_id=" + extension))).status).toBe(503);
+      expect((await jobProgress(new Request(origin + "/api/deep-scans/job"), { params: Promise.resolve({ id: previousJob }) })).status).toBe(503);
+      expect((await exactRead("previous-scan", memberToken)).status).toBe(503);
+      expect(snapshot(current)).toEqual(pristine);
+    }
+    env = good;
+    // Credentials/signature must be verified before the trusted generation.
+    expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }, false))).status).toBe(401);
+    expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }, false))).status).toBe(401);
+    expect((await callback(signedCallback({ job_id: previousJob, scan_generation: generation, error: "bad" }, false))).status).toBe(401);
+    for (const wrongGeneration of [undefined, previousGeneration, generation.toUpperCase()]) {
+      expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: wrongGeneration }))).status).toBe(409);
+    }
+    expect(snapshot(current)).toEqual(pristine);
+    expect(previousHandle.prepare).not.toHaveBeenCalled();
+    expect(legacyHandle.prepare).not.toHaveBeenCalled();
+  });
+
+  it("keeps public intake and legacy dispatch off while the scanner interoperability contract is missing", async () => {
+    expect(await getDeepScanHealth()).toMatchObject({ accepting_requests: false, status: "configuration_unavailable" });
+    const response = await publicIntake(jobRequest({ extension_id: extension, version: "1.0.0" }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "configuration_unavailable" });
+    expect(await dispatchCloudflareDeepScan(previousJob)).toBe(false);
+    expect(count(current,"app_scan_jobs")).toBe(0);
+    expect(count(current,"app_scan_job_events")).toBe(0);
+  });
+
+  it("preserves the disabled-mode D1 enqueue, claim and signed callback contract without a generation field", async () => {
+    env.ABSCISSA_FRESH_SCAN_GENERATION = "0";
+    delete env.ABSCISSA_SCAN_GENERATION_ID;
+    delete env.ABSCISSA_PREVIOUS_SCAN_DATA;
+    // Existing non-fresh D1 path, exactly the old contract.
+    expect(privateDb()).toBe(currentHandle);
+    const created = await enqueue(jobRequest({ jobs: [canonicalJob] }));
+    expect(created.status).toBe(200);
+    const result = await created.json();
+    expect(result).not.toHaveProperty("scan_generation");
+    const job = result.jobs[0].id;
+    const response = await claim(jobRequest(claimInput(job)));
+    expect(response.status).toBe(200);
+    expect(await response.json()).not.toHaveProperty("scan_generation");
+    expect((await callback(signedCallback({ job_id: job, bundle: validBundle() }))).status).toBe(200);
+    expect(count(current,"app_scan_reports")).toBe(1);
+  });
+});
