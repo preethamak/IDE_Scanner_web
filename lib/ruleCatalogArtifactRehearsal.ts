@@ -18,6 +18,10 @@ export const MAX_RULE_CATALOG_ARTIFACT_BYTES = 512 * 1024;
 const MAX_MANIFEST_BYTES = 24 * 1024 * 1024;
 const MAX_GATE_BYTES = 16 * 1024 * 1024;
 const BATCH_SIZE = 16;
+// Match the existing decoded scan-callback limit; the lower aggregate
+// offline bound prevents 16 individually large reports being parsed at once.
+export const MAX_HYDRATED_REPORT_BYTES = 50 * 1024 * 1024;
+export const MAX_HYDRATED_BATCH_BYTES = 64 * 1024 * 1024;
 const SHA256 = /^[0-9a-f]{64}$/;
 const SCANNER_BUILD = /^[0-9a-f]{40}$/;
 
@@ -198,8 +202,14 @@ export function beginRuleCatalogRehearsal(input: {
     try {
       if (!Array.isArray(rows) || rows.length < 1 || rows.length > BATCH_SIZE) throw new Error("Invalid bounded revalidation batch.");
       const batchIds = new Set<string>();
+      let batchBytes = 0;
       const batchMembers = rows.map(row => {
         const id = canonicalText(asRecord(row).scan_id, "row scan ID");
+        if (typeof row.report_json !== "string" || !row.report_json) throw new Error("Missing exact hydrated report bytes.");
+        const byteLength = Buffer.byteLength(row.report_json, "utf8");
+        if (byteLength > MAX_HYDRATED_REPORT_BYTES) throw new Error("Hydrated report exceeds the decoded callback byte bound.");
+        batchBytes += byteLength;
+        if (batchBytes > MAX_HYDRATED_BATCH_BYTES) throw new Error("Hydrated batch exceeds the aggregate byte bound.");
         const member = members.get(id);
         if (!member || payloadHashes.has(id) || batchIds.has(id)) throw new Error("Unexpected or duplicate revalidated scan.");
         batchIds.add(id);
