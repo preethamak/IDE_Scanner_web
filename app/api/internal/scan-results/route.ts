@@ -8,7 +8,7 @@ import { serviceDb } from "@/lib/supabase";
 import { cloudflarePrivateAvailable, failCloudflareScan, saveCloudflareScanResult } from "@/lib/cloudflareDeepScan";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { privateDb } from "@/lib/cloudflarePrivate";
-import { freshScanGenerationId, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
+import { freshScanGenerationId, freshScanGenerationRequested, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 import { reconcileBatchJob } from "@/lib/multiScan/callbacks";
 import { startBatchAdmission } from "@/lib/multiScan/admission";
 
@@ -119,6 +119,10 @@ export async function POST(request: Request) {
     if (payload.error === undefined && (!payload.bundle || typeof payload.bundle !== "object" || Array.isArray(payload.bundle))) {
       return NextResponse.json({ error: "bundle is required for a completed scan." }, { status: 400 });
     }
+    // A generation-aware runner must not accidentally claim/write on an old
+    // endpoint. Legacy callers omit this field; any explicit value is rejected.
+    if (!freshScanGenerationRequested() && Object.hasOwn(payload, "scan_generation"))
+      return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
     callbackJobId = payload.job_id;
     cloudflareCallback = cloudflarePrivateAvailable();
     if (cloudflareCallback) {
