@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { test } from "vitest";
 import { runOfflineStagingGenerationCheck, validateOfflineStagingGeneration } from "./staging-scan-generation-preflight.mjs";
 
@@ -206,4 +208,32 @@ test("explicit CLI checks only known checked-in metadata and does not produce Wr
   assert.deepEqual(seen, Object.keys(paths));
   assert.deepEqual(result, check());
   assert.equal(Object.hasOwn(result, "d1_databases"), false);
+});
+
+test("explicit CLI process validates the current checked-in metadata and exits without activation", () => {
+  const script = fileURLToPath(new URL("./staging-scan-generation-preflight.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, "--check"], {
+    input: JSON.stringify(plan()), encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.status, "OFFLINE_PLAN_VALID");
+  assert.equal(receipt.activation_authorized, false);
+  assert.equal(receipt.cloud_identity_verified, false);
+  assert.equal(receipt.production_writer_declarations_verified, true);
+  assert.match(receipt.plan_sha256, /^[a-f0-9]{64}$/);
+  assert.equal(Object.hasOwn(receipt, "d1_databases"), false);
+});
+
+test("CLI process refuses to run without --check", () => {
+  const script = fileURLToPath(new URL("./staging-scan-generation-preflight.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script], {
+    input: JSON.stringify(plan()), encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(result.error, undefined);
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /Use --check/);
 });

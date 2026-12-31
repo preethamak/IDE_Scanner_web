@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const mode = "offline-staging-scan-generation-v1";
 const target = { branch: "staging", worker: "abscissa-web-staging", origin: "https://testui.abscissa.dev" };
@@ -146,7 +147,7 @@ export function runOfflineStagingGenerationCheck(args, readPlan, readRepository,
   return validateOfflineStagingGeneration(plan, production, workflows);
 }
 
-if (import.meta.main) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const ts = (await import("typescript")).default;
     const result = runOfflineStagingGenerationCheck(
