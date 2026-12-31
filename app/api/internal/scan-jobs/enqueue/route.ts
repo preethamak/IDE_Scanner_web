@@ -4,6 +4,8 @@ import { serviceDb } from "@/lib/supabase";
 import { benchmarkRows } from "@/lib/websiteBenchmarkRows";
 import { classifyD1ScanQueueError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 import { cloudflarePrivateAvailable, enqueueCloudflareCanonicalJobs } from "@/lib/cloudflareDeepScan";
+import { privateDb } from "@/lib/cloudflarePrivate";
+import { freshScanGenerationId, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,7 +26,7 @@ const allowedPurposes = new Set(["benchmark", "public_intelligence"]);
 
 export async function POST(request: Request) {
   if (!validRunnerSecret(request.headers.get("authorization"))) return NextResponse.json({ error: "Unauthorized runner." }, { status: 401 });
-  const payload = await request.json().catch(() => ({})) as { jobs?: RequestedJob[] };
+  const payload = await request.json().catch(() => ({})) as { jobs?: RequestedJob[]; scan_generation?: unknown };
   if (!Array.isArray(payload.jobs) || payload.jobs.length < 1 || payload.jobs.length > 50) {
     return NextResponse.json({ error: "Provide between 1 and 50 canonical scan jobs." }, { status: 400 });
   }
@@ -40,9 +42,15 @@ export async function POST(request: Request) {
 
   if (cloudflarePrivateAvailable()) {
     try {
+      const generation = freshScanGenerationId();
+      if (generation) {
+        privateDb();
+        if (payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+      }
       const queued = await enqueueCloudflareCanonicalJobs(normalized);
-      return NextResponse.json({ jobs: queued });
+      return NextResponse.json({ jobs: queued, ...(generation ? { scan_generation: generation } : {}) });
     } catch (error) {
+      if (error instanceof FreshScanGenerationUnavailableError) return NextResponse.json(scanGenerationUnavailableResponse(), { status: 503, headers: { "Cache-Control": "no-store" } });
       const failure = classifyD1ScanQueueError(error);
       console.error("Cloudflare scan enqueue failed: " + failure);
       const response = scanQueueFailureResponse(failure);
