@@ -22,6 +22,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ["/vsix-audit", 0.8, "monthly"],
     ["/ide", 0.9, "weekly"],
     ["/docs/mcp", 0.8, "monthly"],
+    ["/docs/ci-gate", 0.7, "monthly"],
     ["/llms.txt", 0.6, "monthly"],
     ["/llms-full.txt", 0.6, "monthly"],
     ["/cli", 0.8, "weekly"],

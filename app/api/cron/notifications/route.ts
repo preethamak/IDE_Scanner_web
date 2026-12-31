@@ -19,6 +19,7 @@ import { teamReleaseNotification } from "@/lib/teamReleaseNotificationPayload";
 import { deliverWeeklyTeamDigests } from "@/lib/teamDigest";
 import { cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { privateDb, nowIso } from "@/lib/cloudflarePrivate";
+import { classifyD1ScanQueueError } from "@/lib/d1ScanQueueError";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { queueCloudflareTeamDigests } from "@/lib/cloudflareTeamDigest";
 import { deliverCloudflareNotifications } from "@/lib/cloudflareNotificationQueue";
@@ -26,14 +27,6 @@ import { cloudflareNotificationProvider, cloudflareNotificationRequest } from "@
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function isD1DailyReadLimitError(error: unknown): boolean {
-  const code = error && typeof error === "object" && "code" in error
-    ? String((error as { code?: unknown }).code || "")
-    : "";
-  const message = error instanceof Error ? error.message : String(error || "");
-  return code === "7500" || /daily row[- ]read limit|free tier daily row reads|d1.*row[- ]read/i.test(`${code} ${message}`);
-}
 
 function secondsUntilUtcReset(): string {
   const now = new Date();
@@ -61,7 +54,14 @@ export async function POST(request: Request) {
         cloudflareNotificationRequest(cloudflareNotificationProvider(kind, target, payload), target, payload), encryptionKey);
       return NextResponse.json({ ...delivery, skipped: 0, queued_digests: digest.queued, deferred_digest_targets: digest.deferred_invalid_targets, storage: "cloudflare_d1" });
     } catch (error) {
-      if (isD1DailyReadLimitError(error)) {
+      const failure = classifyD1ScanQueueError(error);
+      if (failure === "storage_capacity") {
+        return NextResponse.json(
+          { error: "Notification storage capacity exceeded.", code: "storage_capacity_exceeded" },
+          { status: 503 },
+        );
+      }
+      if (failure === "daily_read_quota") {
         const retryAfter = secondsUntilUtcReset();
         return NextResponse.json(
           { status: "deferred", reason: "D1 daily row-read limit; retry after the UTC reset.", retry_after_seconds: Number(retryAfter) },

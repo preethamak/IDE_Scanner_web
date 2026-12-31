@@ -17,16 +17,16 @@ export async function GET(request: Request, context: Context) {
     const { user, provider } = await authenticated(request);
     const { id } = await context.params;
     await requireTeamRole(id, user.id, ["owner", "admin", "analyst", "viewer"]);
-    if (provider === "cloudflare") return NextResponse.json({ api_keys: await listCloudflareApiKeys(id) }, { headers: { "Cache-Control": "private, no-store" } });
+    if (provider === "cloudflare") return NextResponse.json({ api_keys: await listCloudflareApiKeys(id), available_scopes: API_KEY_SCOPES }, { headers: { "Cache-Control": "private, no-store" } });
     const db = serviceDb();
     const { data, error } = await db
       .from("api_keys")
-      .select("id,label,key_prefix,last_used_at,revoked_at,created_at")
+      .select("id,label,key_prefix,scopes,last_used_at,revoked_at,created_at")
       .eq("team_id", id)
       .order("created_at", { ascending: false });
     if (error) throw error;
     return NextResponse.json(
-      { api_keys: (data || []).map((key) => ({ ...key, scopes: [...LEGACY_API_KEY_SCOPES] })) },
+      { api_keys: data || [], available_scopes: ["gate:read"] },
       { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (error) {
@@ -58,7 +58,6 @@ export async function POST(request: Request, context: Context) {
     if (!label || label.length > 80) {
       return NextResponse.json({ error: "Key label must be between 1 and 80 characters." }, { status: 400 });
     }
-
     // Older clients (including the workspace UI) send only a label. Their
     // provider-specific default remains explicit; supplied scopes never widen.
     const scopes = Object.prototype.hasOwnProperty.call(body, "scopes")
@@ -90,11 +89,11 @@ export async function POST(request: Request, context: Context) {
     const { raw, prefix, hash } = generateApiKey();
     const { data, error } = await db
       .from("api_keys")
-      .insert({ team_id: id, label, key_prefix: prefix, key_hash: hash, created_by: user.id })
-      .select("id,label,key_prefix,created_at")
+      .insert({ team_id: id, label, key_prefix: prefix, key_hash: hash, scopes, created_by: user.id })
+      .select("id,label,key_prefix,scopes,created_at")
       .single();
     if (error || !data) throw new Error("API key issuance could not be confirmed.");
-    return NextResponse.json({ api_key: { ...data, scopes: [...LEGACY_API_KEY_SCOPES], key: raw } }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ api_key: { ...data, key: raw } }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     const failure = teamApiError(error, "API keys are temporarily unavailable.");
     return NextResponse.json({ error: failure.error }, { status: failure.status });

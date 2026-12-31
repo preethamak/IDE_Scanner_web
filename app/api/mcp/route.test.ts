@@ -112,6 +112,35 @@ describe("public MCP endpoint", () => {
     await expect(response.json()).resolves.toMatchObject({ error: { code: -32602, message: expect.stringContaining("No completed public analysis") } });
   });
 
+  it("returns a receipt only for a matching completed published release", async () => {
+    const scan = {
+      id: "scan-1", extension_id: "ms-python.python", version: "1.2.3",
+      artifact_sha256: "a".repeat(64), analysis_status: "complete", decision: "allow",
+      assessment_current: false,
+      artifact_inventory: { extension_relationship_inventory: {
+        entries: [{ extension_id: "ms-vscode.cpptools", relationship: "extensionPack" }],
+      } },
+    };
+    const call = () => POST(request({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      name: "get_extension_release_evidence", arguments: { extension: "ms-python.python", version: "1.2.3" },
+    } }));
+    getPublishedVersionScanProduct.mockResolvedValueOnce({ scan });
+    await expect((await call()).json()).resolves.toMatchObject({ result: { structuredContent: {
+      analysis_state: "analyzed", artifact: { sha256: scan.artifact_sha256 },
+      relationship_context: { status: "reported", relationships: [expect.objectContaining({ extension: "ms-vscode.cpptools", status: "declared_not_scanned" })] },
+      decision_boundary: expect.stringContaining("historical"),
+    } } });
+    getPublishedVersionScanProduct.mockResolvedValueOnce({ scan: { ...scan, version: "1.2.4" } });
+    await expect((await call()).json()).resolves.toMatchObject({ result: { structuredContent: { analysis_state: "unreviewed", assessment: null } } });
+  });
+
+  it("challenges anonymous deployment policy reads", async () => {
+    const response = await POST(request({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      name: "get_workspace_policy_bundle", arguments: { workspace_id: "workspace-1" },
+    } }));
+    expect(response.status).toBe(401);
+  });
+
   it("challenges unauthenticated workspace calls with protected-resource metadata", async () => {
     const response = await POST(request({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_workspace_extension_inventory", arguments: { workspace_id: "workspace-id" } } }));
     expect(response.status).toBe(401);

@@ -22,15 +22,18 @@ export async function deliverCloudflareNotifications(
   deliveryRequest?: DeliveryRequest,
   encryptionKey = "",
 ) {
-  // Misconfiguration must not consume delivery attempts, even for legacy rows.
+  // Validate configuration before fetching rows or recording any delivery attempts.
   requireNotificationKey(encryptionKey);
-  // Email and Jira require the authenticated delivery route. Filter before
-  // applying the queue limit so those jobs neither lose attempts nor block webhooks.
+  // Apply provider and destination constraints before LIMIT. Keep support for
+  // legacy Slack destinations and sealed webhook targets.
   const workerFilter = deliveryRequest ? "" : `
     AND kind NOT IN ('email_resend','jira_cloud')
-    AND (CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json, '$.provider'), '') ELSE '' END) NOT IN ('email_resend','jira_cloud')
     AND (kind IN ('slack_webhook','generic_webhook') OR target LIKE 'https://hooks.slack.com/services/%')
     AND (target LIKE 'https://%' OR target LIKE '${CLOUDFLARE_TARGET_PREFIX}%')
+    AND CASE WHEN json_valid(COALESCE(NULLIF(payload_json, ''), '{}')) THEN
+      COALESCE(NULLIF(json_extract(COALESCE(NULLIF(payload_json, ''), '{}'), '$.provider'), ''), 'generic_webhook')
+        IN ('generic_webhook','slack_webhook')
+    ELSE 0 END
   `;
   const pending = await db
     .prepare(`SELECT id,kind,target,payload_json,attempts FROM app_notification_deliveries WHERE status IN ('pending','failed') AND next_attempt_at<=?${workerFilter} ORDER BY created_at LIMIT 50`)

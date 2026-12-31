@@ -134,14 +134,23 @@ export default function DocsPage() {
   gate-extension-release:
     runs-on: ubuntu-latest
     steps:
-      - name: Gate the pinned extension release
+      - id: guardrails
+        uses: preethamak/IDE_Scanner_web/.github/actions/guardrails-extension-gate@main
+        with:
+          extension: publisher.name
+          version: 1.2.3
+          fail-on: unreviewed`}</Code>
+          <Code label="Use gate outputs">{`      - name: Record the reviewed release
         run: |
-          curl -fsS "${HOST}/api/gate?extension=publisher.name&version=1.2.3&fail-on=unreviewed"`}</Code>
+          echo "Decision: \${{ steps.guardrails.outputs.decision }}"
+          echo "Coverage: \${{ steps.guardrails.outputs.coverage-percent }}%"
+        # Outputs are bounded values: verdict, decision, severity,
+        # coverage-percent, report-url, and http-status.`}</Code>
           <p className={styles.note}>
-            Responses are cacheable for up to five minutes. Pin the exact
-            version your workspace installs; the gate never substitutes a
-            different release or treats a parent approval as approval of its
-            related extensions.
+            The action fails closed on outages, malformed responses, unknown
+            verdicts and releases that require review. Pin the exact release
+            your workspace installs and pin the action to a reviewed tag or
+            commit. Related extensions still need their own review and evidence.
           </p>
         </section>
 
@@ -219,8 +228,9 @@ export default function DocsPage() {
           </span>
           <p>
             Checks up to <strong>200 releases</strong> in one call.
-            Authentication is a team API key sent as a Bearer token; keys are
-            managed in your team workspace settings. Unlike the single gate,
+            Authentication is a team API key with the <code>gate:read</code>{" "}
+            scope, sent as a Bearer token; keys are managed in your team
+            workspace settings. Unlike the single gate,
             the bulk endpoint always returns HTTP 200 with per-item verdicts
             and a summary, because a partial failure is meaningful data for a
             bulk caller.
@@ -241,7 +251,7 @@ export default function DocsPage() {
   "team_id": "<your team id>"
 }`}</Code>
           <p>
-            A missing or invalid key returns HTTP 401. An empty{" "}
+            A missing, invalid, or insufficiently scoped key returns HTTP 401. An empty{" "}
             <code>checks</code> array, more than 200 checks, or an entry
             without a valid <code>publisher.name</code> and version returns
             HTTP 400 with the invalid entries listed.
