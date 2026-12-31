@@ -55,7 +55,7 @@ function record(value: unknown): Row | null {
 }
 
 function matchesPattern(value: unknown, pattern: RegExp): value is string {
-  return typeof value === "string" && pattern.test(value);
+  return typeof value === "string" && pattern.exec(value)?.[0] === value;
 }
 
 function positiveInteger(value: unknown): value is number {
@@ -69,7 +69,7 @@ function sameDigest(value: unknown, expected: string): boolean {
 function concreteVersion(value: unknown): value is string {
   // Sidecar schema is bounded to 64 characters; scanner's concrete version
   // parser excludes latest/wildcards. Preserve the exact case of the version.
-  return typeof value === "string" && value.length <= 64 && isConcreteVersion(value);
+  return typeof value === "string" && value.length <= 64 && value.trim() === value && isConcreteVersion(value);
 }
 
 function identity(value: Row, hash: unknown): ExactIdentity | null {
@@ -78,7 +78,7 @@ function identity(value: Row, hash: unknown): ExactIdentity | null {
   // For this future binding, only the persisted canonical registry spelling
   // is allowed. Legacy aliases, unknown providers and implicit/default-empty
   // platforms must be resolved by acquisition, never guessed here.
-  if (!registry || value.registry !== registry || !platform || platform !== platform.toLowerCase()
+  if (!registry || value.registry !== registry || !platform || platform.trim() !== platform || platform !== platform.toLowerCase()
     || typeof value.extension_id !== "string" || value.extension_id.length > 256
     || value.extension_id.trim() !== value.extension_id || !concreteVersion(value.version)
     || !matchesPattern(hash, HASH)) return null;
@@ -110,14 +110,16 @@ function sameClaimAttempt(value: Row, job: Row): boolean {
     && value.scanner_build === job.expected_scanner_build;
 }
 
-function noSignatureContradiction(value: unknown): boolean {
+function noSignatureContradiction(value: unknown, expected: string): boolean {
   if (value == null) return true;
   const signature = record(value);
   if (!signature || (signature.metadata_matches_artifact != null && signature.metadata_matches_artifact !== true)) return false;
   if (signature.package_integrity == null) return true;
   const integrity = record(signature.package_integrity);
   return Boolean(integrity && (integrity.matched == null || integrity.matched === true)
-    && (integrity.metadata_mismatch == null || integrity.metadata_mismatch === false));
+    && (integrity.metadata_mismatch == null || integrity.metadata_mismatch === false)
+    && (integrity.actual == null || sameDigest(integrity.actual, expected))
+    && (integrity.expected == null || sameDigest(integrity.expected, expected)));
 }
 
 /**
@@ -143,7 +145,8 @@ export function rehearseBadgeProvenance(input: unknown): BadgeProvenanceRehearsa
   // contract, not a digest invented by the report sender.
   const builds = container?.supportedScannerBuilds;
   const expected = identity(job, acquisition.artifact_sha256);
-  if (!expected || !matchesPattern(job.id, JOB) || job.status !== "complete"
+  if (!expected || (job.artifact_sha256 != null && !sameDigest(job.artifact_sha256, expected.artifact_sha256))
+    || !matchesPattern(job.id, JOB) || job.status !== "complete"
     || !positiveInteger(job.attempt_count) || !positiveInteger(job.github_run_id)
     || !matchesPattern(job.runner_id, RUNNER) || !matchesPattern(job.expected_scanner_build, BUILD)
     || !Array.isArray(builds) || !builds.length || !builds.every(value => matchesPattern(value, BUILD))
@@ -179,7 +182,8 @@ export function rehearseBadgeProvenance(input: unknown): BadgeProvenanceRehearsa
   const entries = Array.isArray(bundle?.extensions) ? bundle.extensions : Object.values(record(bundle?.extensions) || {});
   const detail = entries.length === 1 ? record(entries[0]) : null;
   const artifact = record(detail?.artifact_identity);
-  if (!metadata || metadata.scanner_build !== job.expected_scanner_build || !detail || !artifact
+  if (!metadata || metadata.schema_version !== "2.3" || metadata.scanner_build !== job.expected_scanner_build
+    || (typeof metadata.scanner_version === "string" && metadata.scanner_version.includes("hosted-static")) || !detail || !artifact
     || typeof detail.extension_id !== "string" || detail.extension_id.toLowerCase() !== expected.extension_id
     || detail.version !== expected.version
     || (detail.artifact_sha256 != null && !sameDigest(detail.artifact_sha256, expected.artifact_sha256))
@@ -192,22 +196,24 @@ export function rehearseBadgeProvenance(input: unknown): BadgeProvenanceRehearsa
   const inventory = record(detail.artifact_inventory);
   if (artifact.original_registry_artifact !== true || (artifact.verified != null && artifact.verified !== true)
     || (artifact.registry_integrity_mismatch != null && artifact.registry_integrity_mismatch !== false)
-    || !noSignatureContradiction(artifact.signature) || !noSignatureContradiction(inventory?.vsix_signature)
+    || !noSignatureContradiction(artifact.signature, expected.artifact_sha256)
+    || !noSignatureContradiction(inventory?.vsix_signature, expected.artifact_sha256)
     || !coverage || coverage.status !== "complete" || coverage.coverage_percent !== 100
     || coverage.executable_file_coverage_percent !== 100 || coverage.required_providers_complete !== true
     || !positiveInteger(coverage.discovered_files)
     || !baselineEligible({ analysis_status: detail.analysis_status, coverage_percent: coverage.coverage_percent,
       artifact_sha256: expected.artifact_sha256 })
     || (detail.coverage_percent != null && detail.coverage_percent !== 100)
-    || !["allow", "review", "block"].includes(String(detail.decision))
+    || (typeof detail.decision !== "string" || !["allow", "review", "block"].includes(detail.decision))
     || detail.public_outcome === "incomplete") return result("report-incomplete-or-contradictory");
 
   // This validates an already-existing candidate sidecar. It does not create
   // a binding, issue a token, change visibility/status or authorize reuse.
   if (!matchesPattern(badge.id, UUID) || badge.mode !== "exact_release"
-    || !["ready", "stale"].includes(String(badge.status))
+    || (typeof badge.status !== "string" || !["ready", "stale"].includes(badge.status))
     || badge.scan_id !== report.scan_id || badge.scan_job_id !== job.id || !sameRelease(badge, expected)
     || binding.badge_id !== badge.id || binding.scan_id !== report.scan_id
+    || binding.extension_id !== expected.extension_id || binding.artifact_sha256 !== expected.artifact_sha256
     || !sameIdentity(identity(binding, binding.artifact_sha256), expected)) return result("badge-or-binding-mismatch");
 
   return result("consistent");
