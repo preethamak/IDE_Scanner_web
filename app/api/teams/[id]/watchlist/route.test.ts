@@ -216,7 +216,7 @@ describe("team watchlist removal", () => {
       versions: [{ version: "2.0.0", is_latest: true }],
       scan: {
         id: "11111111-1111-4111-8111-111111111111", extension_id: "GitHub.copilot", version: "1.2.3",
-        artifact_identity: { registry: "openvsx" }, artifact_sha256: "a".repeat(64),
+        artifact_identity: { registry: "openvsx", extension_id: "GitHub.copilot", version: "1.2.3", sha256: "a".repeat(64), original_registry_artifact: true }, artifact_sha256: "a".repeat(64),
         coverage_percent: 100, analysis_status: "complete", analysis_coverage: { required_providers_complete: true },
         report_notice_availability: "available", assessment_current: true,
       },
