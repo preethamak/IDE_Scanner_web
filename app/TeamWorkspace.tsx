@@ -1404,12 +1404,18 @@ function WorkspaceSetup({
       );
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
-        submitted = false;
+        // The catch-all route error may be raised during or after persistence.
+        // Only an explicit client rejection is safe to treat as not confirmed.
+        if (response.status < 500) submitted = false;
         throw new Error(String(body.error || "This extension could not be added to monitoring."));
       }
 
       if (pinnedRelease) {
-        assertExactWatchBaseline(body, pinnedRelease);
+        try {
+          assertExactWatchBaseline(body, pinnedRelease);
+        } catch {
+          throw new Error("The workspace did not confirm this exact scan as its baseline. Your selected release has been kept; open its report or refresh workspace status before trying again.");
+        }
         setBaseline({ version: pinnedRelease.version, state: body.monitoring_state === "monitoring" ? "current" : "pending" });
       } else if (watch && chosen) {
         const receipt = workspaceWatchReceipt(body, watch);
@@ -1429,9 +1435,10 @@ function WorkspaceSetup({
       setStep(2);
     } catch (cause) {
       if (submitted) setConfirmationUnknown(true);
-      setError(submitted
-        ? "Monitoring could not be confirmed. Open the workspace to refresh status before trying again."
-        : cause instanceof Error ? cause.message : "Could not add the extension.");
+      const message = cause instanceof Error ? cause.message : "Could not add the extension.";
+      setError(submitted && !message.includes("before trying again")
+        ? `${message} Monitoring could not be confirmed. Open the workspace to refresh status before trying again.`
+        : message);
     } finally {
       savingRef.current = false;
       setSaving(false);
