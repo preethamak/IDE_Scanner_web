@@ -4,7 +4,7 @@ import { serviceDb } from "@/lib/supabase";
 import { claimCloudflareJob, cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { privateDb } from "@/lib/cloudflarePrivate";
-import { freshScanGenerationId, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
+import { freshScanGenerationId, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 import { classifyD1ScanQueueError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 import { SCAN_PURPOSES } from "../../../../../scripts/prepared-report-protocol-v1.mjs";
 
@@ -36,7 +36,7 @@ export async function POST(request: Request) {
       const generation = freshScanGenerationId();
       if (generation) {
         privateDb();
-        if (payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+        if (!freshScanRequestOriginMatches(request) || payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
       }
       const job = await claimCloudflareJob({ runnerId, jobId, githubRunId, githubSha });
       if (!job) return new NextResponse(null, { status: 204 });
