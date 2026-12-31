@@ -87,7 +87,8 @@ const invalidCloudflareCatalog = (): CloudflareCatalog => ({ activeObserved: tru
 async function getCloudflareActiveRuleCatalog(): Promise<CloudflareCatalog> {
   const db = privateDb();
   const release = await db.prepare(ACTIVE_RELEASE_SQL).first<Record<string, unknown>>();
-  if (!release) return { activeObserved: false };
+  if (release === null) return { activeObserved: false };
+  if (!release || typeof release !== "object" || Array.isArray(release)) return invalidCloudflareCatalog();
   // D1's INTEGER columns return numbers. Do not coerce missing, malformed
   // or unreasonably large cohort sizes into an unbounded read.
   const expectedReports = release.expected_reports;
