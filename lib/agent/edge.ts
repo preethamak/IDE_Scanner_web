@@ -1,8 +1,10 @@
 import type { PrivateDatabase } from "../cloudflarePrivate";
 import * as oidc from "openid-client";
-import { readingList, reports } from "./readingList";
+import { getResearch } from "../research";
 
 const transactionCookie = "__Host-gr_agent_login";
+// Pending sign-in only. Session duration and one-time callback checks are unchanged.
+const transactionSeconds = 600;
 const sessionCookie = "__Host-gr_agent";
 const lifetime = 1800;
 const prefix = "/auth/agent/";
@@ -23,6 +25,8 @@ type Settings = {
   key: string;
   db: PrivateDatabase;
   tenant: string;
+  draining: boolean;
+  readOnly: boolean;
 };
 
 function httpsOrigin(value: unknown): value is string {
@@ -39,6 +43,15 @@ function httpsOrigin(value: unknown): value is string {
   }
 }
 
+// The beta issuer is disposable. Bind each exception to its own website
+// registration. Changing the issuer creates a separate identity namespace.
+function approvedBeta(origin: string, issuer: unknown, client: unknown, enabled: unknown) {
+  return enabled === "1" && issuer === "https://agent-issuer.vercel.app" && (
+    (origin === "https://agent-pilot.abscissa.dev" && client === "e12fc6cf-5f61-4741-912a-44ae19f6b9a7") ||
+    (origin === "https://abscissa.dev" && client === "d955e8ed-b19c-4071-bdeb-48c02ca2eb5a")
+  );
+}
+
 export function configuration(
   env: Record<string, unknown>,
   requestOrigin: string,
@@ -51,10 +64,15 @@ export function configuration(
     ABSCISSA_AGENT_DATA: db,
   } = env;
   if (
+    !["open", "draining"].includes(String(env.AGENT_TRAFFIC ?? "open")) ||
+    !["save", "view"].includes(String(env.AGENT_ACCESS ?? "save")) ||
+    (env.AGENT_GENERATION !== undefined &&
+      (typeof env.AGENT_GENERATION !== "string" || !/^[1-9][0-9]{0,11}$/.test(env.AGENT_GENERATION))) ||
     env.AGENT_ENABLED !== "1" ||
     !httpsOrigin(origin) ||
     requestOrigin !== origin ||
-    !httpsOrigin(issuer) ||
+    typeof issuer !== "string" ||
+    (!httpsOrigin(issuer) && !approvedBeta(origin, issuer, client, env.AGENT_DISPOSABLE_PILOT)) ||
     issuer === origin ||
     !db ||
     typeof client !== "string" ||
@@ -69,7 +87,11 @@ export function configuration(
     client,
     key,
     db: db as PrivateDatabase,
-    tenant: JSON.stringify([origin, issuer, client]),
+    // Preserve existing sessions until the operator explicitly changes generation.
+    tenant: JSON.stringify(env.AGENT_GENERATION === undefined
+      ? [origin, issuer, client] : [origin, issuer, client, env.AGENT_GENERATION]),
+    draining: env.AGENT_TRAFFIC === "draining",
+    readOnly: env.AGENT_ACCESS === "view",
   };
 }
 
@@ -178,10 +200,10 @@ async function begin(settings: Settings, now: number) {
         verifier,
         state,
         nonce,
-        now + 120000,
+        now + transactionSeconds * 1000,
       ),
   ]);
-  return redirect(url.href, cookie(transactionCookie, binding, 120));
+  return redirect(url.href, cookie(transactionCookie, binding, transactionSeconds));
 }
 
 async function finish(
@@ -246,38 +268,51 @@ async function finish(
   );
 }
 
+function hasHumanSession(cookies: string) {
+  return /(?:^|;\s*)(?:gr_session=|sb-[^=;]+=)/.test(cookies);
+}
+
+// Keep the provider list atomic without a second round trip. This hint only
+// affects display. The start route independently enforces the same checks.
+export function accountProviders(request: Request, env: Record<string, unknown>, response: Response) {
+  const url = new URL(request.url);
+  if (env.AGENT_TRAFFIC === "draining" || request.method !== "GET" || url.pathname !== "/api/auth/session" ||
+      url.searchParams.get("account") !== "1" || !response.ok ||
+      hasHumanSession(request.headers.get("cookie") ?? "") || !configuration(env, url.origin)) return response;
+  const result = new Response(response.body, response);
+  result.headers.set("X-Abscissa-Agent", "1");
+  result.headers.set("Cache-Control", "private, no-store");
+  return result;
+}
+
 export async function agentRoute(
   request: Request,
   env: Record<string, unknown>,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname;
-  const workspace = path === "/workspace";
-  if (!workspace && !path.startsWith(prefix)) return null;
+  if (!path.startsWith(prefix)) return null;
   const cookies = request.headers.get("cookie") ?? "";
   const session = readCookie(cookies, sessionCookie);
-  if (
-    workspace &&
-    (!session || request.method !== "GET" || request.headers.has("RSC"))
-  )
-    return null;
-  const human = /(?:^|;\s*)(?:gr_session=|sb-[^=;]+=)/.test(cookies);
+  const human = hasHumanSession(cookies);
   const settings = configuration(env, url.origin);
-  if (!settings || human) return workspace ? null : issue(404);
+  if (!settings || human) return issue(404);
   const { origin, db, tenant } = settings;
   const action = path.slice(prefix.length);
   const post = request.method === "POST";
   const now = Date.now();
   try {
     if (request.method !== "GET" && !post) return issue(405);
-    if (!workspace && !post && action === "status")
+    if (settings.draining && !post && (action === "status" || action === "start"))
+      return issue(503);
+    if (!post && action === "status")
       return Response.json({ enabled: true }, { headers });
-    if (!workspace && !post && action === "start") {
+    if (!post && action === "start") {
       if (request.headers.get("sec-fetch-site") !== "same-origin")
         return issue(403);
       return await begin(settings, now);
     }
-    if (!workspace && !post && action === "callback")
+    if (!post && action === "callback")
       return await finish(settings, url, cookies, now);
     if (
       post &&
@@ -296,44 +331,39 @@ export async function agentRoute(
     }
     const user = await db
       .prepare(
-        "SELECT account FROM agent_sessions WHERE digest=? AND tenant=? AND expires>?",
+        "SELECT account,expires FROM agent_sessions WHERE digest=? AND tenant=? AND expires>?",
       )
       .bind(hash, tenant, now)
-      .first<{ account: string }>();
+      .first<{ account: string; expires: number }>();
+    if (!user && !post && action === "workspace")
+      return issue(401);
     if (!user)
       return redirect(
         origin + "/account?error=agent_unavailable",
         cookie(sessionCookie, "", 0),
       );
-    if (workspace) {
+    if (!post && action === "workspace") {
       const { results } = await db
         .prepare("SELECT report FROM agent_reading_list WHERE account=?")
         .bind(user.account)
         .all<{ report: string }>();
-      return new Response(
-        readingList(new Set(results.map((row) => row.report))),
-        {
-          // The browser needs its own Origin on native same-origin form posts.
-          // Keep redirect and callback responses on no-referrer.
-          headers: {
-            ...headers,
-            "Referrer-Policy": "same-origin",
-            "Content-Type": "text/html; charset=utf-8",
-          },
-        },
+      return Response.json(
+        { expires: user.expires, readOnly: settings.readOnly, saved: results.map(({ report }) => report).filter(slug => getResearch(slug)) },
+        { headers },
       );
     }
     const match = /^(save|remove)\/([a-z0-9-]+)$/.exec(action);
-    if (!post || !match || !reports.some((item) => item.slug === match[2]))
+    if (!post || !match || !getResearch(match[2]))
       return issue(404);
+    if (settings.readOnly) return issue(403);
     const sql =
       match[1] === "save"
-        ? "INSERT OR IGNORE INTO agent_reading_list(account,report) VALUES(?,?)"
-        : "DELETE FROM agent_reading_list WHERE account=? AND report=?";
-    await db.prepare(sql).bind(user.account, match[2]).run();
+        ? "INSERT OR IGNORE INTO agent_reading_list(account,report) SELECT account,? FROM agent_sessions WHERE digest=? AND tenant=? AND expires>?"
+        : "DELETE FROM agent_reading_list WHERE report=? AND account IN (SELECT account FROM agent_sessions WHERE digest=? AND tenant=? AND expires>?)";
+    await db.prepare(sql).bind(match[2], hash, tenant, Date.now()).run();
     return redirect(origin + "/workspace");
   } catch {
-    if (!workspace && (action === "start" || action === "callback"))
+    if ((action === "start" || action === "callback"))
       return redirect(
         origin + "/account?error=agent_unavailable",
         cookie(transactionCookie, "", 0),

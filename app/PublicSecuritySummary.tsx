@@ -1,11 +1,11 @@
 import Link from "next/link";
 import ReleaseIdentity from "./extensions/ReleaseIdentity";
+import MarketplaceRemovalNotice from "./extensions/MarketplaceRemovalNotice";
 import ReleaseTimeline from "./extensions/ReleaseTimeline";
 import ui from "./extensions/release.module.css";
 import { reportSummary } from "./registry/reportSummary";
 import PublicAnalysisCallout from "@/app/PublicAnalysisCallout";
-import { decisionExplanation, decisionLabel } from "@/lib/dossierPresentation";
-import { scanDecision } from "@/lib/extensionPageModel";
+import { reportVerdict } from "@/lib/reportVerdict";
 import type { CatalogExtension } from "@/lib/productData";
 import PermissionPassport from "@/app/extensions/PermissionPassport";
 import { buildPermissionPassport } from "@/lib/permissionPassport";
@@ -27,11 +27,12 @@ export default function PublicSecuritySummary({
   fullAnalysisHref,
   signedIn,
 }: Props) {
-  const decision = scanDecision(scan?.decision);
-  const scanned = Boolean(scan?.id) && decision !== "not-scanned";
-  const headline = scanned ? decisionLabel(decision) : "Not analyzed yet";
+  const verdict = reportVerdict(scan ?? {}, extension.id, version, extension.registry);
+  const decision = verdict.decision;
+  const scanned = Boolean(scan?.id);
+  const headline = scanned ? decision[0].toUpperCase() + decision.slice(1) : "Not analyzed yet";
   const reason = scanned
-    ? reportSummary(String(scan?.decision_reason || decisionExplanation(decision)))
+    ? reportSummary(verdict.reason)
     : "The scan for this version hasn’t finished or hasn’t been requested.";
   const checked = String(scan?.scanned_at || scan?.created_at || "");
   return (
@@ -47,6 +48,7 @@ export default function PublicSecuritySummary({
             id={extension.id}
             version={version}
           />
+          <MarketplaceRemovalNotice id={extension.id} registry={extension.registry} />
           {scanned && Number.isFinite(Date.parse(checked)) ? (
             <p className={ui.context}>
               Checked{" "}
@@ -59,6 +61,7 @@ export default function PublicSecuritySummary({
         <section className={ui.decision} data-state={decision} aria-label="Security outcome">
           <span className={ui.eyebrow}>Scan result</span>
           <strong>{headline}</strong>
+          {scanned && <p className={ui.context}>Coverage · {verdict.coverageText} · Required analyzers · {verdict.analyzerStatus}</p>}
           <p>{reason}</p>
           <PublicAnalysisCallout
             extensionId={extension.id}

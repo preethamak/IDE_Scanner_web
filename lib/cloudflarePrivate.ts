@@ -50,6 +50,18 @@ export type AppAuthUser = AppUser & {
 export function privateDb(): PrivateDatabase {
   try {
     const env = getCloudflareContext().env as unknown as Record<string, unknown>;
+    const freshMode = (typeof env.ABSCISSA_FRESH_SCAN_GENERATION === "string" && env.ABSCISSA_FRESH_SCAN_GENERATION.trim()
+      ? env.ABSCISSA_FRESH_SCAN_GENERATION : process.env.ABSCISSA_FRESH_SCAN_GENERATION) === "1";
+    if (freshMode) {
+      // Never route fresh-mode writes into the historic registry fallback.
+      // Require all three explicitly distinct binding handles before serving
+      // the fresh generation; operators must additionally verify database IDs.
+      const primary = env.ABSCISSA_SCAN_DATA as PrivateDatabase | undefined;
+      const previous = env.ABSCISSA_PREVIOUS_SCAN_DATA;
+      const legacy = env.ABSCISSA_LEGACY_SCAN_DATA;
+      if (primary && previous && legacy && primary !== previous && primary !== legacy && previous !== legacy) return primary;
+      throw new Error("Fresh Cloudflare scan generation bindings are incomplete or ambiguous.");
+    }
     const db = (env.ABSCISSA_SCAN_DATA || env.ABSCISSA_REGISTRY) as PrivateDatabase | undefined;
     if (db) return db;
   } catch {
@@ -62,6 +74,17 @@ export function legacyScanDb(): PrivateDatabase | null {
   try {
     const env = getCloudflareContext().env as unknown as Record<string, unknown>;
     return (env.ABSCISSA_LEGACY_SCAN_DATA as PrivateDatabase | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Explicit historical binding for the former writable generation. This is
+// read-only by contract; it is never used by privateDb() or any writer.
+export function previousScanDb(): PrivateDatabase | null {
+  try {
+    const env = getCloudflareContext().env as unknown as Record<string, unknown>;
+    return (env.ABSCISSA_PREVIOUS_SCAN_DATA as PrivateDatabase | undefined) ?? null;
   } catch {
     return null;
   }
@@ -144,6 +167,34 @@ export async function upsertGithubUser(input: {
   displayName: string;
 }): Promise<AppAuthUser> {
   return upsertExternalUser({ ...input, provider: "github", idPrefix: "github" });
+}
+
+// Staging reviewers must never inherit another app account via the generic
+// provider/email merge path. Insert/update only the same GitHub ID/subject;
+// an email/subject collision on another account is a database constraint
+// error and cannot issue a session for that account.
+export async function upsertStagingGithubUser(input: {
+  subject: string;
+  email: string;
+  displayName: string;
+}): Promise<AppAuthUser> {
+  if (!/^[1-9][0-9]{0,19}$/.test(input.subject) || !Number.isSafeInteger(Number(input.subject))) throw new Error("Invalid staging GitHub identity.");
+  const db = privateDb();
+  const id = "github:" + input.subject;
+  const now = nowIso();
+  await db.prepare(
+    `INSERT INTO app_users(id,email,display_name,provider,provider_subject,created_at,updated_at)
+     VALUES(?,?,?,'github',?,?,?)
+     ON CONFLICT(id) DO UPDATE SET email=excluded.email,display_name=excluded.display_name,updated_at=excluded.updated_at
+     WHERE app_users.provider='github' AND app_users.provider_subject=excluded.provider_subject`,
+  ).bind(id,input.email,input.displayName,input.subject,now,now).run();
+  const user = await db.prepare(
+    "SELECT id,email,display_name,provider,provider_subject FROM app_users WHERE id=? AND provider='github' AND provider_subject=? LIMIT 1",
+  ).bind(id,input.subject).first<AppUser>();
+  if (!user || user.id !== id || user.provider !== "github" || user.provider_subject !== input.subject) {
+    throw new Error("Staging GitHub identity conflict.");
+  }
+  return toAuthUser(user);
 }
 
 export async function upsertGoogleUser(input: {
@@ -252,10 +303,7 @@ export function requestIsSecure(request: Request): boolean {
   return new URL(request.url).protocol === "https:" || forwarded === "https";
 }
 
-export function safeNext(value: string | null | undefined): string {
-  const next = String(value || "/workspace");
-  return next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/workspace";
-}
+export { safeNext } from "./safeNext";
 
 export async function workspaceState(teamId: string): Promise<Record<string, unknown>> {
   return (await workspaceStateWithSnapshot(teamId)).state;

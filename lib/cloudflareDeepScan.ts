@@ -1,11 +1,18 @@
-import { readStoredReportJson } from "./cloudflareReportJson";
+import { compactArtifactIdentity, compactPublicCoverage } from "./publicReportEvidence.mjs";
+import { recordedScores } from "./reportScores";
+import { readGenerationReportJson, readGenerationArchivedPreview, uniqueHistoricalScanDb } from "./cloudflareGenerationReportReader";
+import { isScanArchivePointer } from "./cloudflareScanArchive";
+import { reportObjectBucket, writableReportObjectBucket } from "./cloudflareReportObjectBucket";
+import { parseReportObjectMarker, readReportObject, stageReportObject } from "../scripts/cloudflare-report-object-storage.mjs";
+import { compactCloudflareBundle } from "../scripts/report-compaction-v1.mjs";
+import { PreparedReportStorageUnavailable, stagePreparedReportObjects } from "../scripts/cloudflare-prepared-report-storage.mjs";
 import "server-only";
 import { cache } from "react";
 import { registryAssets, registryProductAsset } from "./registryAssets";
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { gunzipSync } from "node:zlib";
-import { legacyScanDb, parseCookies, privateDb, newId, nowIso, requestIsSecure, sessionHash, type AppAuthUser, type PrivateDatabase } from "@/lib/cloudflarePrivate";
+import { parseCookies, privateDb, newId, nowIso, requestIsSecure, sessionHash, type AppAuthUser, type PrivateDatabase } from "@/lib/cloudflarePrivate";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { deepScanSupportError, resolveMarketplaceExtension, type MarketplaceRegistry } from "@/lib/marketplace";
 import { DeepScanUnsupportedError } from "@/lib/deepScanSupport";
@@ -19,9 +26,6 @@ import { GUEST_TRIAL_LIMIT, GUEST_TRIAL_WINDOW_DAYS, guestTrialLimit } from "@/l
 type Row = Record<string, unknown>;
 type Bundle = { metadata?: Row; extensions?: Row | Row[] };
 const GUEST_TRIAL_COOKIE = "gr_trial";
-const MAX_STORED_PREVIEWS = 4;
-const MAX_STORED_PREVIEW_CHARS = 8_192;
-const MAX_STORED_FILE_ROWS = 2_000;
 const MAX_INLINE_REPORT_CHARS = 80_000;
 const REPORT_CHUNK_CHARS = 100_000;
 export type CloudflareCanonicalJobInput = {
@@ -326,7 +330,7 @@ export async function claimCloudflareJob(input: { runnerId: string; jobId: strin
   return job;
 }
 
-export async function saveCloudflareScanResult(jobId: string, bundle: Bundle): Promise<string> {
+export async function saveCloudflareScanResult(jobId: string, bundle: Bundle, preparedPayload?: unknown): Promise<string> {
   const db = privateDb();
   const state = await db
     .prepare(`SELECT j.*,r.scan_id AS existing_scan_id
@@ -360,19 +364,44 @@ export async function saveCloudflareScanResult(jobId: string, bundle: Bundle): P
   if (String(job.extension_id).toLowerCase() !== extensionId.toLowerCase() || String(job.version) !== version) throw new Error("Scanner result does not match the claimed artifact.");
   const scanId = randomUUID();
   const now = nowIso();
-  const compacted = compactCloudflareBundle(bundle, scanPurpose);
+  const compacted: { bundle: Bundle; previews: StoredPreview[] } = compactCloudflareBundle(bundle, scanPurpose);
   const reportJson = JSON.stringify(compacted.bundle);
-  const reportChunks = splitReportText(reportJson);
-  const storedReportJson = reportChunks.length > 1
+  // The bucket write/read-back precedes the atomic report/job completion in
+  // D1. Disabling the opt-in only disables new object writes, not reads.
+  const preparedMode = runtimeEnv("ABSCISSA_PREPARED_REPORT_OBJECT_WRITES") === "1";
+  let objectBucket: ReturnType<typeof writableReportObjectBucket>;
+  try { objectBucket = writableReportObjectBucket(); } catch (error) {
+    if (preparedMode) throw new PreparedReportStorageUnavailable("Prepared object writer binding is unavailable.");
+    throw error;
+  }
+  // This independent opt-in must never silently recompress reports inside a
+  // Worker or downgrade storage when a scanner build/binding is incompatible.
+  if (preparedMode && (!objectBucket || preparedPayload === undefined)) {
+    throw new PreparedReportStorageUnavailable("Prepared report object callback contract is not available.");
+  }
+  const prepared = preparedMode && objectBucket
+    ? await stagePreparedReportObjects(objectBucket, preparedPayload, reportJson, compacted.previews)
+    : null;
+  const reportChunks = objectBucket ? [] : splitReportText(reportJson);
+  const storedReportJson = prepared ? JSON.stringify(prepared.report)
+    : objectBucket
+      ? JSON.stringify(await stageReportObject(objectBucket, reportJson))
+    : reportChunks.length > 1
     ? JSON.stringify({ chunked: true, chunk_count: reportChunks.length, sha256: createHash("sha256").update(reportJson).digest("hex") })
     : reportJson;
+  const storedPreviews: StoredPreview[] = [];
+  for (const [index, preview] of compacted.previews.entries()) {
+    storedPreviews.push(prepared ? { ...preview, content: JSON.stringify(prepared.previews[index]) }
+      : objectBucket ? { ...preview, content: JSON.stringify(await stageReportObject(objectBucket, JSON.stringify(preview.content))) }
+        : preview);
+  }
   try {
     await db.batch([
       db.prepare("INSERT INTO app_scan_reports(scan_id,job_id,extension_id,version,artifact_sha256,report_json,created_at) VALUES(?,?,?,?,?,?,?)").bind(scanId, jobId, extensionId, version, artifactSha, storedReportJson, now),
       ...(reportChunks.length > 1
         ? reportChunks.map((content, chunkIndex) => db.prepare("INSERT INTO app_scan_report_chunks(scan_id,chunk_index,content) VALUES(?,?,?)").bind(scanId, chunkIndex, content))
         : []),
-      ...compacted.previews.map((preview) => db.prepare("INSERT OR REPLACE INTO app_scan_report_previews(scan_id,path,content,content_sha256,truncated,created_at) VALUES(?,?,?,?,?,?)").bind(scanId, preview.path, preview.content, preview.content_sha256, preview.truncated ? 1 : 0, now)),
+      ...storedPreviews.map((preview) => db.prepare("INSERT OR REPLACE INTO app_scan_report_previews(scan_id,path,content,content_sha256,truncated,created_at) VALUES(?,?,?,?,?,?)").bind(scanId, preview.path, preview.content, preview.content_sha256, preview.truncated ? 1 : 0, now)),
       db.prepare("UPDATE app_scan_jobs SET status='complete',lifecycle_stage='completed',result_received_at=?,completed_at=?,updated_at=?,last_event_at=? WHERE id=?").bind(now, now, now, now, jobId),
       db.prepare("INSERT INTO app_scan_job_events(job_id,stage,event_type,detail_json,created_at) VALUES(?,?,?,?,?)").bind(jobId, "completed", "result_published", JSON.stringify({ scan_id: scanId }), now),
     ]);
@@ -399,6 +428,46 @@ export async function getCloudflareScanProduct(extensionId: string, version: str
   return readCloudflareScanProduct(privateDb(), extensionId, version, scanId, publishedOnly);
 }
 
+/** Exact immutable public reports remain readable after a newer cohort is activated.
+ *  Historical membership must attest the same extension, version, scan and digest.
+ *  A primary ID is authoritative; do not substitute an archived collision. */
+export async function getCloudflarePublishedScanProduct(extensionId: string, version: string, scanId: string): Promise<Row | null> {
+  if (!cloudflarePrivateAvailable()) return null;
+  const primary = privateDb();
+  async function read(db: PrivateDatabase) {
+    const member = await db.prepare(`
+      SELECT report.extension_id,report.artifact_sha256
+      FROM app_scan_reports report
+      WHERE report.scan_id=? AND lower(report.extension_id)=lower(?) AND report.version=?
+        AND EXISTS (
+          SELECT 1 FROM app_scan_publication_releases release
+          WHERE coalesce(release.activated_at,'')<>''
+            AND coalesce(release.accuracy_gate_corpus_id,'')<>''
+            AND coalesce(release.accuracy_gate_corpus_version,'')<>''
+            AND length(coalesce(release.accuracy_gate_sha256,''))=64
+            AND coalesce(release.accuracy_gate_sha256,'') NOT GLOB '*[^0-9a-f]*'
+            AND EXISTS (
+              SELECT 1 FROM app_scan_publication_release_reports member
+              WHERE member.release_id=release.id AND member.scan_id=report.scan_id
+                AND lower(member.extension_id)=lower(report.extension_id)
+                AND member.version=report.version AND member.artifact_sha256=report.artifact_sha256
+            )
+        )
+      LIMIT 1
+    `).bind(scanId, extensionId, version).first<Row>();
+    if (!member?.extension_id || !/^[a-f0-9]{64}$/i.test(String(member.artifact_sha256 || ""))) return null;
+    const product = await readCloudflareScanProduct(db, String(member.extension_id), version, scanId);
+    const scan = jsonObject(product?.scan);
+    return scan.id === scanId && scan.version === version &&
+      String(scan.extension_id || "").toLowerCase() === extensionId.toLowerCase() &&
+      scan.artifact_sha256 === member.artifact_sha256 && ["complete", "incomplete", "failed"].includes(String(scan.analysis_status)) ? product : null;
+  }
+  const result = await read(primary);
+  if (result || await primary.prepare("SELECT 1 FROM app_scan_reports WHERE scan_id=?").bind(scanId).first()) return result;
+  const archive = await uniqueHistoricalScanDb(primary, scanId);
+  return archive ? read(archive) : null;
+}
+
 // A successful job only establishes that a report was stored. Require the same
 // explicit evidence for displaying a completed analysis and for reusing it.
 function storedAnalysisStatus(detail: Row, coverage: Row) {
@@ -413,6 +482,8 @@ async function readCloudflareScanProduct(db: PrivateDatabase, extensionId: strin
     ? `SELECT report.report_json,report.artifact_sha256,report.created_at
        FROM app_scan_reports report
        JOIN app_scan_publication_release_reports member ON member.scan_id=report.scan_id
+         AND lower(member.extension_id)=lower(report.extension_id) AND member.version=report.version
+         AND member.artifact_sha256=report.artifact_sha256
        JOIN app_scan_publication_releases release ON release.id=member.release_id
        WHERE report.scan_id=? AND lower(report.extension_id)=lower(?) AND report.version=?
          AND release.active=1
@@ -451,7 +522,7 @@ async function readCloudflareScanProduct(db: PrivateDatabase, extensionId: strin
     extension_id: extensionId,
     version,
     artifact_sha256: String(reportRow.artifact_sha256 || identity.sha256 || ""),
-    artifact_identity: { registry: identity.registry, target_platform: identity.target_platform },
+    artifact_identity: compactArtifactIdentity(identity),
     profile: String(metadata.profile || "deep"),
     schema_version: String(metadata.schema_version || "unknown"),
     scanner_version: String(metadata.scanner_version || "unknown"),
@@ -471,8 +542,8 @@ async function readCloudflareScanProduct(db: PrivateDatabase, extensionId: strin
     baseline_diff: jsonObject(detail.baseline_diff),
     verdict: retainVerdict ? String(detail.verdict || "review") : "review",
     severity: String(detail.severity || "INFO"),
-    risk_score: Number(detail.risk_score || 0),
-    malware_score: Number(detail.malware_score || 0),
+    ...recordedScores(detail),
+    analysis_coverage: coverage,
     coverage_percent: Number(coverage.coverage_percent || 0),
     provider_coverage: jsonObject(coverage.providers),
     created_at: String(reportRow.created_at || metadata.created_at || nowIso()),
@@ -496,10 +567,10 @@ export async function getCloudflareAuthorizedScanProduct(
   const row = await authorizedScanRow(db, extensionId, version, scanId, userId, guestToken);
   if (row?.scan_id) return readCloudflareScanProduct(db, extensionId, version, String(row.scan_id));
 
-  const archive = legacyScanDb();
-  if (!archive || archive === db) return null;
   // An existing primary ID is authoritative even if the caller cannot read it.
   if (await db.prepare("SELECT 1 FROM app_scan_reports WHERE scan_id=?").bind(scanId).first()) return null;
+  const archive = await uniqueHistoricalScanDb(db, scanId);
+  if (!archive) return null;
 
   let legacyUserId: string | undefined;
   if (userId) {
@@ -590,21 +661,29 @@ const activePublication = cache(() => privateDb().prepare(`
 `).first<{ id: string }>());
 
 type Member = { id: string; extension_id: string; version: string; artifact_sha256: string; created_at: string };
-let publishedMembers: { release: string; expires: number; rows: Map<string, Member> } | undefined;
-const releaseMembers = cache(async (release: string) => {
-  if (publishedMembers?.release === release && publishedMembers.expires > Date.now()) return publishedMembers.rows;
+// Only the requested extension's public versions are needed. Keep cache keys
+// scoped to the attested release and bound memory even for arbitrary misses.
+const publicVersions = new Map<string, { expires: number; rows: Map<string, Member> }>();
+const releaseMembers = cache(async (release: string, extension: string) => {
+  const key = JSON.stringify([release, extension]);
+  const hit = publicVersions.get(key);
+  if (hit && hit.expires > Date.now()) return hit.rows;
   const result = await privateDb().prepare(`
     SELECT report.scan_id AS id, report.extension_id, report.version, report.artifact_sha256, report.created_at
     FROM app_scan_publication_release_reports member
     JOIN app_scan_reports report ON report.scan_id=member.scan_id
-    WHERE member.release_id=?
+    WHERE member.release_id=? AND lower(member.extension_id)=?
       AND lower(member.extension_id)=lower(report.extension_id) AND member.version=report.version
       AND member.artifact_sha256=report.artifact_sha256
     ORDER BY report.created_at
-  `).bind(release).all<Member>();
+  `).bind(release, extension).all<Member>();
   const rows = new Map<string, Member>();
-  for (const row of result.results || []) rows.set(JSON.stringify([row.extension_id.toLowerCase(), row.version]), row);
-  publishedMembers = { release, expires: Date.now() + 300_000, rows };
+  for (const row of result.results || []) {
+    if (row.extension_id.toLowerCase() === extension) rows.set(row.version, row);
+  }
+  publicVersions.delete(key);
+  if (publicVersions.size >= 256) publicVersions.delete(publicVersions.keys().next().value!);
+  publicVersions.set(key, { expires: Date.now() + 300_000, rows });
   return rows;
 });
 
@@ -612,8 +691,8 @@ export async function getCloudflareScanSummary(extensionId: string, version: str
   if (!cloudflarePrivateAvailable()) return null;
   const release = await activePublication();
   if (!release?.id) return null;
-  const members = await releaseMembers(release.id);
-  const row = members.get(JSON.stringify([extensionId.toLowerCase(), version]));
+  const members = await releaseMembers(release.id, extensionId.toLowerCase());
+  const row = members.get(version);
   if (!row?.id) return null;
   const assets = registryAssets();
   const product = assets && await registryProductAsset(assets, extensionId, "summary");
@@ -636,6 +715,7 @@ export async function getCloudflareScanSummary(extensionId: string, version: str
     public_outcome: scan.public_outcome,
     decision_basis: scan.decision_basis,
     evidence_confidence: scan.evidence_confidence,
+    analysis_coverage: compactPublicCoverage(scan),
     coverage_percent: scan.coverage_percent,
     risk_score: scan.risk_score,
     malware_score: scan.malware_score,
@@ -645,31 +725,54 @@ export async function getCloudflareScanSummary(extensionId: string, version: str
   };
 }
 
-export async function getCloudflareSourcePreview(extensionId: string, version: string, scanId: string | null, path: string): Promise<Row | null> {
-  if (!cloudflarePrivateAvailable()) return null;
-  const stored = await privateDb().prepare(`
-    SELECT p.content,p.content_sha256,p.truncated
-    FROM app_scan_report_previews p
-    JOIN app_scan_reports report ON report.scan_id=p.scan_id
-    WHERE lower(report.extension_id)=lower(?)
-      AND report.version=?
-      AND (?='' OR report.scan_id=?)
-      AND p.path=?
-    ORDER BY report.created_at DESC
-    LIMIT 1
-  `).bind(extensionId, version, scanId || "", scanId || "", path).first<Row>();
-  if (stored?.content != null) return stored;
-  const reports = await privateDb().prepare(`
-    SELECT report.scan_id, report.report_json
-    FROM app_scan_reports report
-    WHERE lower(report.extension_id)=lower(?)
-      AND report.version=?
-      AND (?='' OR report.scan_id=?)
-    ORDER BY report.created_at DESC
-  `).bind(extensionId, version, scanId || "", scanId || "").all<Row>();
-  for (const report of reports.results) {
-    const reportJson = await loadCloudflareReportJson(String(report.scan_id || ""), String(report.report_json || ""));
-    if (!reportJson) continue;
+async function decodeStoredCloudflarePreview(stored: Row): Promise<Row | null> {
+  const content = String(stored.content);
+  const expectedSha = String(stored.content_sha256 || "");
+  // Prefer hash-matched raw legacy text, then verified object pointers.
+  // Do not fall through to report/another generation after corrupt data.
+  if (createHash("sha256").update(content).digest("hex") === expectedSha) return stored;
+  const marker = parseReportObjectMarker(content);
+  if (!marker) return null;
+  const bucket = reportObjectBucket();
+  if (!bucket) return null;
+  const decoded = await readReportObject(bucket, marker);
+  if (decoded === null) return null;
+  let preview: unknown;
+  try { preview = JSON.parse(decoded); } catch { return null; }
+  if (typeof preview !== "string" || createHash("sha256").update(preview).digest("hex") !== expectedSha) return null;
+  return { ...stored, content: preview };
+}
+
+/** This is a storage reader, not an ACL: callers must resolve an already
+ * authorized exact scan and digest. No global latest or cross-ID fallback. */
+export async function getCloudflareSourcePreview(extensionId: string, version: string, scanId: string, path: string, artifactSha256: string): Promise<Row | null> {
+  if (!cloudflarePrivateAvailable() || !scanId || !/^[a-f0-9]{64}$/i.test(artifactSha256 || "")) return null;
+  const primary = privateDb();
+  async function read(db: PrivateDatabase): Promise<Row | null> {
+    const stored = await db.prepare(`
+      SELECT p.content,p.content_sha256,p.truncated
+      FROM app_scan_report_previews p
+      JOIN app_scan_reports report ON report.scan_id=p.scan_id
+      WHERE report.scan_id=? AND lower(report.extension_id)=lower(?) AND report.version=?
+        AND lower(report.artifact_sha256)=lower(?) AND p.path=?
+      LIMIT 1
+    `).bind(scanId, extensionId, version, artifactSha256, path).first<Row>();
+    if (stored?.content != null) return decodeStoredCloudflarePreview(stored);
+    const report = await db.prepare(`
+      SELECT report.scan_id,report.extension_id,report.version,report.artifact_sha256,report.report_json FROM app_scan_reports report
+      WHERE report.scan_id=? AND lower(report.extension_id)=lower(?) AND report.version=?
+        AND lower(report.artifact_sha256)=lower(?)
+      LIMIT 1
+    `).bind(scanId, extensionId, version, artifactSha256).first<Row>();
+    if (!report?.report_json) return null;
+    if (isScanArchivePointer(report.report_json)) {
+      return readGenerationArchivedPreview(db, String(report.report_json), {
+        scan_id: String(report.scan_id || ""), extension_id: String(report.extension_id || ""),
+        version: String(report.version || ""), artifact_sha256: String(report.artifact_sha256 || ""),
+      }, path, decodeStoredCloudflarePreview);
+    }
+    const reportJson = await loadCloudflareReportJson(scanId, String(report.report_json), db);
+    if (!reportJson) return null;
     try {
       const bundle = JSON.parse(reportJson) as Bundle;
       const detail = singleExtension(bundle.extensions);
@@ -680,9 +783,13 @@ export async function getCloudflareSourcePreview(extensionId: string, version: s
       if (preview && typeof preview.content === "string") {
         return { content: preview.content, content_sha256: preview.content_sha256, truncated: preview.truncated };
       }
-    } catch { /* try the next report */ }
+    } catch { /* An invalid immutable report cannot grant preview data. */ }
+    return null;
   }
-  return null;
+  const stored = await read(primary);
+  if (stored || await primary.prepare("SELECT 1 FROM app_scan_reports WHERE scan_id=?").bind(scanId).first()) return stored;
+  const archive = await uniqueHistoricalScanDb(primary, scanId);
+  return archive ? read(archive) : null;
 }
 
 export async function failCloudflareScan(jobId: string, error: string): Promise<void> {
@@ -798,67 +905,6 @@ function singleExtension(value: Bundle["extensions"]): Row | null {
 
 type StoredPreview = { path: string; content: string; content_sha256: string; truncated: boolean };
 
-function compactCloudflareBundle(bundle: Bundle, scanPurpose = ""): { bundle: Bundle; previews: StoredPreview[] } {
-  const previews: StoredPreview[] = [];
-  const publicStorage = ["public_intelligence", "benchmark"].includes(scanPurpose);
-  const compactDetail = (detail: Row): Row => {
-    const inventory = jsonObject(detail.artifact_inventory);
-    const rawFiles = array(inventory.files);
-    const allHashes = array(inventory._all_file_hashes);
-    for (const raw of array(inventory.source_previews)) {
-      if (previews.length >= MAX_STORED_PREVIEWS) break;
-      const candidate = jsonObject(raw);
-      const path = String(candidate.path || "");
-      const content = String(candidate.content || "");
-      if (!path || !content || path.includes("\\") || path.split("/").some((part) => !part || part === "." || part === "..")) continue;
-      const clipped = content.slice(0, MAX_STORED_PREVIEW_CHARS);
-      previews.push({
-        path,
-        content: clipped,
-        content_sha256: createHash("sha256").update(clipped).digest("hex"),
-        truncated: Boolean(candidate.truncated) || clipped.length < content.length,
-      });
-    }
-    const compactInventory = { ...inventory };
-    delete compactInventory.source_previews;
-    delete compactInventory._all_file_hashes;
-    if (rawFiles.length > MAX_STORED_FILE_ROWS) {
-      compactInventory.files = rawFiles.slice(0, MAX_STORED_FILE_ROWS);
-      compactInventory.files_truncated = true;
-    }
-    compactInventory.file_count = Math.max(rawFiles.length, allHashes.length);
-    const compacted: Row = { ...detail, artifact_inventory: compactInventory };
-    if (publicStorage) {
-      // Public reports need the bounded finding graph, summaries and source
-      // references. Raw evidence duplicates source snippets in every report
-      // and is not part of the publication contract; accepting it here would
-      // let a stale worker exhaust D1 even after the worker-side guard.
-      compacted.findings = array(detail.findings).map((item) => {
-        const finding = jsonObject(item);
-        const withoutRawEvidence = { ...finding };
-        delete withoutRawEvidence.evidence;
-        return withoutRawEvidence;
-      });
-      const evidence = jsonObject(detail.evidence);
-      compacted.evidence = Object.fromEntries(
-        Object.entries(evidence).map(([key, value]) => {
-          const record = jsonObject(value);
-          const withoutRaw = { ...record };
-          delete withoutRaw.raw;
-          return [key, withoutRaw];
-        }),
-      );
-    }
-    return compacted;
-  };
-  const extensions = Array.isArray(bundle.extensions)
-    ? bundle.extensions.map((detail) => compactDetail(jsonObject(detail)))
-    : bundle.extensions && typeof bundle.extensions === "object"
-      ? Object.fromEntries(Object.entries(bundle.extensions).map(([key, detail]) => [key, compactDetail(jsonObject(detail))]))
-      : bundle.extensions;
-  return { bundle: { ...bundle, extensions }, previews };
-}
-
 function splitReportText(reportJson: string): string[] {
   if (reportJson.length <= MAX_INLINE_REPORT_CHARS) return [reportJson];
   const chunks: string[] = [];
@@ -872,7 +918,7 @@ function splitReportText(reportJson: string): string[] {
 }
 
 export async function loadCloudflareReportJson(scanId: string, storedReportJson: string, db = privateDb()): Promise<string | null> {
-  return readStoredReportJson(scanId, storedReportJson, db);
+  return readGenerationReportJson(scanId, storedReportJson, db);
 }
 
 function jsonObject(value: unknown): Row { return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {}; }

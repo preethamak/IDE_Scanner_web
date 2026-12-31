@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { authenticated } from "@/lib/auth";
 import { privateDb } from "@/lib/cloudflarePrivate";
+import { readGenerationReportJson } from "@/lib/cloudflareGenerationReportReader";
 import { getWorkspaceState } from "@/lib/cloudflareWorkspace";
 import { serviceDb } from "@/lib/supabase";
 import { buildExtensionPolicyBundle, type ExtensionPolicyDecisionRow } from "@/lib/extensionPolicy";
@@ -57,18 +58,20 @@ async function cloudflareDecisions(teamId: string): Promise<ExtensionPolicyDecis
       if (scanId) reports.set(scanId, report);
     }
   }
-  return state.decisions.map((decision) => {
+  const decisions: ExtensionPolicyDecisionRow[] = [];
+  for (const decision of state.decisions) {
     const report = reports.get(String(decision.scan_id || "")) || null;
     const extensionId = String(decision.extension_id || "");
     const version = String(decision.version || "");
     const exactReport = report && sameRelease(report, extensionId, version) ? report : null;
-    return {
+    decisions.push({
       ...decision,
       ...(exactReport || {}),
       artifact_identity_match: Boolean(exactReport),
-      ...cloudflareReportFields(exactReport, extensionId, version),
-    } as ExtensionPolicyDecisionRow;
-  });
+      ...(await cloudflareReportFields(exactReport, extensionId, version)),
+    } as ExtensionPolicyDecisionRow);
+  }
+  return decisions;
 }
 
 async function supabaseDecisions(teamId: string): Promise<ExtensionPolicyDecisionRow[]> {
@@ -124,15 +127,17 @@ function sameRelease(row: Record<string, unknown>, extensionId: string, version:
     && String(row.version || "") === version;
 }
 
-function cloudflareReportFields(
+async function cloudflareReportFields(
   row: Record<string, unknown> | null,
   extensionId: string,
   version: string,
-): Record<string, unknown> {
-  if (!row?.report_json) return {};
+): Promise<Record<string, unknown>> {
+  if (!row?.report_json || !row.scan_id) return {};
+  const reportJson = await readGenerationReportJson(String(row.scan_id), String(row.report_json), privateDb());
+  if (!reportJson) return {};
   let bundle: Record<string, unknown>;
   try {
-    const parsed = JSON.parse(String(row.report_json));
+    const parsed = JSON.parse(reportJson);
     bundle = parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : {};
@@ -154,6 +159,11 @@ function cloudflareReportFields(
     scanner_build: String(metadata.scanner_build || detail.scanner_build || "unknown"),
     policy_version: String(metadata.policy_version || detail.policy_version || "unknown"),
     score_schema_version: String(detail.score_schema_version || metadata.score_schema_version || "unknown"),
+    // Only used internally to detect known same-version identity conflicts in
+    // the policy builder; never export a raw report or identity object.
+    artifact_identity: detail.artifact_identity,
+    registry: detail.registry,
+    target_platform: detail.target_platform,
     analysis_status: String(detail.analysis_status || "unknown"),
     coverage_percent: numberValue(coverage.coverage_percent),
     risk_score: numberValue(detail.risk_score),

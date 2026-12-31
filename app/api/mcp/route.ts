@@ -2,9 +2,7 @@ import { recordOperationalEvent } from "@/lib/admin/telemetry";
 import { NextResponse } from "next/server";
 import { rankAlternatives } from "@/lib/alternatives";
 import { isValidGateCheck, lookupGateVerdict } from "@/lib/gateLookup";
-import { getBadgeDecision, getExtensionProduct, getPublicAnalysisHistory, getPublicInventory, getVersionProduct, listCatalog } from "@/lib/productData";
-import { publicDb } from "@/lib/supabase";
-import { deriveTrustTier } from "@/lib/trustTiers";
+import { getPublicVersionSummary, getPublicAnalysisHistory, getPublicInventory, getPublishedVersionScanProduct, listCatalog } from "@/lib/productData";
 import { validBearerSecret } from "@/lib/internalRunnerAuth";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { getActiveRuleCatalog } from "@/lib/activeRuleCatalog";
@@ -343,7 +341,7 @@ async function handleMcpRequest(request: Request, onMethod: (value: string) => v
   const toolName = method === "tools/call" ? String(params.name || "") : "";
   const knownMethods = new Set(["initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list", "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get"]);
   onMethod(method === "tools/call" ? (TOOLS.some(tool => tool.name === toolName) ? toolName : "unknown_tool") : knownMethods.has(method) ? method : "unknown_method");
-  if (WORKSPACE_TOOLS.has(toolName) && (!oauth || !oauth.scopes.includes("workspace:read"))) return oauthRequired();
+  if (WORKSPACE_TOOLS.has(toolName) && (!oauth?.userId || !oauth.scopes.includes("workspace:read"))) return oauthRequired();
 
   switch (method) {
     case "initialize":
@@ -398,7 +396,7 @@ async function handleResourceRead(id: JsonRpcId, params: Record<string, unknown>
 
   const release = parseReleaseEvidenceUri(uri);
   if (!release) return rpcError(id, -32602, "Unknown GuardRails resource URI.");
-  const product = await getVersionProduct(release.extension, release.version);
+  const product = await getPublishedVersionScanProduct(release.extension, release.version);
   const scan = product?.scan as Record<string, unknown> | null | undefined;
   if (!product || !scan || String(scan.analysis_status || "complete") !== "complete") {
     return rpcError(id, -32602, "No completed public analysis exists for this exact release.");
@@ -488,8 +486,8 @@ async function handleToolCall(id: JsonRpcId, params: Record<string, unknown>, re
 }
 
 function recommendation(decision: string | null, verdict?: string): string {
-  if (decision === "allow") return "safe to recommend";
   if (decision === "block" || verdict === "fail") return "do not recommend";
+  if (decision === "allow") return "safe to recommend";
   return "needs human review";
 }
 
@@ -503,9 +501,7 @@ async function checkExtensionRisk(args: Record<string, unknown>, origin: string)
   if (version) {
     const check = { extension, version };
     if (!isValidGateCheck(check)) return toolError("Provide a valid version string, e.g. 1.2.3.");
-    const db = publicDb();
-    if (!db) return toolError("The analysis backend is unavailable.");
-    const result = await lookupGateVerdict(db, check, false);
+    const result = await lookupGateVerdict(check, false);
     return toolJson({
       extension,
       version,
@@ -523,34 +519,18 @@ async function checkExtensionRisk(args: Record<string, unknown>, origin: string)
     });
   }
 
-  const decision = await getBadgeDecision(extension);
-  if (!decision.found || !decision.decision) {
-    return toolJson({
-      extension,
-      version: null,
-      verdict: "unreviewed",
-      decision: null,
-      severity: null,
-      public_outcome: null,
-      reason: "No completed public analysis exists for this extension. This is not an approval.",
-      report_url: `${origin}/extensions/${encodeURIComponent(extension)}`,
-      recommendation: "needs human review",
-    });
-  }
-  const tier = deriveTrustTier(decision);
+  // A versionless badge is not an exact current policy approval.
+  // Ask for the release explicitly instead of silently inferring a candidate.
   return toolJson({
     extension,
-    version: decision.version,
-    verdict: decision.decision === "allow" ? "pass" : "fail",
-    decision: decision.decision,
+    version: null,
+    verdict: "unreviewed",
+    decision: null,
     severity: null,
-    public_outcome: decision.public_outcome,
-    trust_tier: tier.tier,
-    trust_summary: tier.summary,
-    scanned_at: decision.scanned_at,
-    reason: `Latest completed public analysis of version ${decision.version} decided "${decision.decision}".`,
+    public_outcome: null,
+    reason: "Provide the exact installed extension version for a current policy gate. This is not an approval.",
     report_url: `${origin}/extensions/${encodeURIComponent(extension)}`,
-    recommendation: recommendation(decision.decision),
+    recommendation: "needs human review",
   });
 }
 
@@ -611,7 +591,7 @@ async function getExtensionRelease(args: Record<string, unknown>, origin: string
   const extension = String(args.extension || "").trim();
   const version = String(args.version || "").trim();
   if (!EXTENSION_PATTERN.test(extension)) return toolError("Provide extension as publisher.name, e.g. ms-python.python.");
-  const product = version ? await getVersionProduct(extension, version) : await getExtensionProduct(extension);
+  const product = await getPublicVersionSummary(extension, version || undefined);
   if (!product) return toolJson({ extension, version: version || null, analysis_state: "not_found", note: "No matching extension or published release was found." });
   const record = product as Record<string, unknown>;
   const scan = record.scan && typeof record.scan === "object" ? record.scan as Record<string, unknown> : null;
@@ -633,7 +613,7 @@ async function compareExtensionReleases(args: Record<string, unknown>, origin: s
   const extension = String(args.extension || "").trim(); const fromVersion = String(args.from_version || "").trim(); const toVersion = String(args.to_version || "").trim();
   if (!EXTENSION_PATTERN.test(extension)) return toolError("Provide extension as publisher.name, e.g. ms-python.python.");
   if (!validReleaseVersion(fromVersion) || !validReleaseVersion(toVersion) || fromVersion === toVersion) return toolError("Provide two different non-empty exact release versions.");
-  const [fromProduct, toProduct] = await Promise.all([getVersionProduct(extension, fromVersion), getVersionProduct(extension, toVersion)]);
+  const [fromProduct, toProduct] = await Promise.all([getPublishedVersionScanProduct(extension, fromVersion), getPublishedVersionScanProduct(extension, toVersion)]);
   const from = releaseComparisonSide(extension, fromVersion, fromProduct, origin); const to = releaseComparisonSide(extension, toVersion, toProduct, origin);
   const unknown = from.analysis_state !== "analyzed" || to.analysis_state !== "analyzed";
   return toolJson({ extension, from: omitFindingIds(from), to: omitFindingIds(to), changes: { decision: from.decision !== to.decision, severity: from.severity !== to.severity, coverage_percent: from.coverage_percent !== to.coverage_percent, artifact_sha256: from.artifact_sha256 !== to.artifact_sha256, added_finding_ids: to.finding_ids.filter((id) => !from.finding_ids.includes(id)), removed_finding_ids: from.finding_ids.filter((id) => !to.finding_ids.includes(id)) }, recommendation: unknown ? "needs human review" : recommendation(to.decision), note: unknown ? "At least one exact release has no completed published analysis. This comparison is not an approval." : "Compare the exact release evidence with your workspace policy and approval history before installing the candidate." });
@@ -826,7 +806,7 @@ function authorize(request: Request, oauth: { userId: string } | null): NextResp
 
 function oauthRequired() {
   return NextResponse.json(
-    { error: "OAuth authorization with workspace:read is required for GuardRails workspace tools." },
+    { error: "OAuth authorization with workspace:read is required for workspace tools." },
     { status: 401, headers: { ...rpcHeaders(), "WWW-Authenticate": 'Bearer resource_metadata="https://abscissa.dev/.well-known/oauth-protected-resource/api/mcp", scope="workspace:read"' } },
   );
 }
@@ -837,5 +817,5 @@ function contentLength(request: Request): number {
 }
 
 function rpcHeaders(): Record<string, string> {
-  return { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8", "MCP-Protocol-Version": PROTOCOL_VERSION, "X-Content-Type-Options": "nosniff" };
+  return { "Cache-Control": "private, no-store", "Content-Type": "application/json; charset=utf-8", "MCP-Protocol-Version": PROTOCOL_VERSION, "X-Content-Type-Options": "nosniff" };
 }
