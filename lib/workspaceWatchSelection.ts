@@ -50,15 +50,19 @@ export function prepareWorkspaceWatch(selected: DiscoverySelection, product?: un
     || !sameId(scan.extension_id, extension_id)
     || scan.version !== version
     || monitoringRegistry(identity.registry) !== registry
-    || identity.original_registry_artifact === false
+    // Older summaries may infer a registry from an inventory row. That is
+    // not direct registry acquisition evidence. Native scanner reports attest
+    // original_registry_artifact; verified is an optional contradiction flag.
+    || identity.original_registry_artifact !== true
     || identity.verified === false
     || signature?.metadata_matches_artifact === false || integrity?.matched === false
-    || (identity.extension_id != null && !sameId(identity.extension_id, extension_id))
-    || (identity.version != null && identity.version !== version)
-    || (identity.sha256 != null && identity.sha256 !== scan.artifact_sha256)
+    || !sameId(identity.extension_id, extension_id)
+    || identity.version !== version
+    || identity.sha256 !== scan.artifact_sha256
     || (typeof scan.id !== "string" || !scanIdPattern.test(scan.id))
     || !baselineEligible(scan) || scan.coverage_percent !== 100
     || scan.decision === "incomplete" || scan.public_outcome === "incomplete"
+    || coverage.discovered_files === 0
     || (coverage.status != null && coverage.status !== "complete")
     || !["coverage_percent", "executable_file_coverage_percent"].every(key => coverage[key] == null || coverage[key] === 100)
     || coverage.required_providers_complete !== true
