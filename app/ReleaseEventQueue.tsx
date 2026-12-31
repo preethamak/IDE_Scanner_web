@@ -5,13 +5,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browserDb } from "@/lib/supabase";
 import { browserAuthHeaders } from "@/lib/browserAuth";
 
-type ReleaseEvent = { id: string; extension_id: string; baseline_version: string | null; target_version: string; state: string; error: string | null };
-type EvidenceSummary = { version: string; decision?: string; severity?: string };
+type ReleaseEvent = { id: string; extension_id: string; baseline_version: string | null; target_version: string; state: string; error?: string | null };
+type EvidenceSummary = { version: string; decision?: string | null; severity?: string | null };
 type Delta = { added?: unknown[]; removed?: unknown[]; total_added?: number; total_removed?: number };
 type ReleaseDetail = {
   event?: ReleaseEvent;
   comparison_available?: boolean;
-  comparison_error?: string;
+  comparison_error?: string | null;
   from?: EvidenceSummary;
   to?: EvidenceSummary;
   changes?: {
@@ -26,14 +26,41 @@ type DetailState =
   | { kind: "loading" | "error"; event: ReleaseEvent }
   | { kind: "ready"; event: ReleaseEvent; detail: ReleaseDetail };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function optionalText(value: unknown) {
+  return value == null || typeof value === "string";
+}
+
+function isEvidenceSummary(value: unknown, version: string) {
+  return isRecord(value) && value.version === version
+    && optionalText(value.decision) && optionalText(value.severity);
+}
+
+function isDisplayableChanges(value: unknown) {
+  if (!isRecord(value)) return false;
+  const capabilities = value.capabilities;
+  if (capabilities !== undefined && (!isRecord(capabilities) ||
+    !["added", "removed"].every((key) => capabilities[key] === undefined
+      || (Array.isArray(capabilities[key]) && capabilities[key].every((item: unknown) => typeof item === "string"))))) return false;
+  for (const key of ["findings", "dependencies", "files"]) {
+    const delta = value[key];
+    if (delta === undefined) continue;
+    if (!isRecord(delta) || !["added", "removed", "changed"].every((field) => delta[field] === undefined || Array.isArray(delta[field]))) return false;
+  }
+  return true;
+}
+
 function isReleaseEvent(value: unknown): value is ReleaseEvent {
-  if (!value || typeof value !== "object") return false;
+  if (!isRecord(value)) return false;
   const event = value as Partial<ReleaseEvent>;
   return typeof event.id === "string" && Boolean(event.id)
     && typeof event.extension_id === "string" && Boolean(event.extension_id)
     && (event.baseline_version === null || typeof event.baseline_version === "string")
     && typeof event.target_version === "string" && Boolean(event.target_version)
-    && typeof event.state === "string";
+    && typeof event.state === "string" && optionalText(event.error);
 }
 
 function matchesEvent(expected: ReleaseEvent, actual: unknown): actual is ReleaseEvent {
@@ -56,7 +83,10 @@ function releaseMessage(event: ReleaseEvent) {
   if (event.state === "analysis_incomplete") return "Analysis is incomplete. This release is not approved.";
   if (event.state === "comparison_ready") return "A comparison was recorded as ready. Open it to check whether its evidence is available.";
   if (!event.baseline_version) return "Analysis baseline pending. No baseline comparison is available.";
-  return "New version detected. Open it to check its scan status.";
+  if (event.state === "scan_queued") return "Analysis queued; comparison not yet confirmed.";
+  if (event.state === "scan_running") return "Analysis in progress; comparison not yet confirmed.";
+  if (event.state === "release_detected") return "New version detected. Open it to check its scan status.";
+  return "Release status unconfirmed. Refresh the queue before relying on it.";
 }
 
 export default function ReleaseEventQueue({ teamId }: { teamId: string }) {
@@ -115,10 +145,10 @@ function TeamReleaseEventQueue({ teamId }: { teamId: string }) {
       const response = await fetch(`/api/teams/${encodeURIComponent(teamId)}/release-events/${encodeURIComponent(event.id)}`, { headers, cache: "no-store", signal: controller.signal });
       const body = await response.json().catch(() => ({})) as ReleaseDetail;
       if (controller.signal.aborted) return;
-      if (!response.ok || !matchesEvent(event, body?.event)) throw new Error("Event changed");
+      if (!response.ok || !matchesEvent(event, body?.event) || !optionalText(body.comparison_error)) throw new Error("Event changed");
       if (body.comparison_available === true && (
-        !event.baseline_version || body.from?.version !== event.baseline_version
-        || body.to?.version !== event.target_version || !body.changes
+        !event.baseline_version || !isEvidenceSummary(body.from, event.baseline_version)
+        || !isEvidenceSummary(body.to, event.target_version) || !isDisplayableChanges(body.changes)
       )) throw new Error("Comparison identity changed");
       if (body.comparison_available !== true && body.comparison_available !== false) throw new Error("Comparison availability unknown");
       setDetail({ kind: "ready", event, detail: body });
@@ -160,6 +190,7 @@ function ComparisonDetail({ event, detail }: { event: ReleaseEvent; detail: Rele
     {changes ? <>
       <p>Recorded scan outcomes: {detail.from?.decision || "unknown"} / {detail.from?.severity || "unknown"} → {detail.to?.decision || "unknown"} / {detail.to?.severity || "unknown"}. Historical evidence, not a current approval.</p>
       <div>
+        <p>Recorded differences; evidence may be incomplete.</p>
         <p><strong>Added:</strong> {Array.isArray(changes.capabilities?.added) ? changes.capabilities.added.join(", ") || "No capabilities" : "Capabilities unavailable"} · {deltaCount(changes.findings?.total_added, changes.findings?.added)} findings · {deltaCount(changes.dependencies?.total_added, changes.dependencies?.added)} dependencies · {deltaCount(changes.files?.total_added, changes.files?.added)} files</p>
         <p><strong>Removed:</strong> {Array.isArray(changes.capabilities?.removed) ? changes.capabilities.removed.join(", ") || "No capabilities" : "Capabilities unavailable"} · {deltaCount(changes.findings?.total_removed, changes.findings?.removed)} findings · {deltaCount(changes.dependencies?.total_removed, changes.dependencies?.removed)} dependencies · {deltaCount(changes.files?.total_removed, changes.files?.removed)} files</p>
         <p><strong>Modified files:</strong> {deltaCount(changes.files?.total_changed, changes.files?.changed)}</p>
