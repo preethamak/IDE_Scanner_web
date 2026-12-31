@@ -35,7 +35,7 @@ const pending = {
 
 async function installSetup(
   page: Page,
-  { product = summary() as unknown, status = 201, response = confirmed as unknown, includeOpenVsx = false } = {},
+  { product = summary() as unknown, status = 201, response = confirmed as unknown, includeOpenVsx = false, pinned = false } = {},
 ) {
   const watchRequests: unknown[] = [];
   let productReads = 0;
@@ -92,14 +92,21 @@ async function installSetup(
     return json({}, 404);
   });
 
-  await page.goto(`/workspace?setup=team-1&extension=${extensionId}`);
-  await expect(page.getByRole("heading", { name: "Choose your first extension." })).toBeVisible();
-  if (includeOpenVsx) {
-    await expect(page.getByRole("link", { name: /Open profile:.*Open VSX/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Choose release:.*Open VSX/i })).toHaveCount(0);
+  await page.goto(pinned
+    ? `/workspace?setup=team-1&intent=monitor&extension=${extensionId}&version=${version}&scanId=${scanId}`
+    : `/workspace?setup=team-1&extension=${extensionId}`);
+  if (pinned) {
+    await expect(page.getByRole("heading", { name: "Monitor your selected release." })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open selected report" })).toBeVisible();
+  } else {
+    await expect(page.getByRole("heading", { name: "Choose your first extension." })).toBeVisible();
+    if (includeOpenVsx) {
+      await expect(page.getByRole("link", { name: /Open profile:.*Open VSX/i })).toBeVisible();
+      await expect(page.getByRole("button", { name: /Choose release:.*Open VSX/i })).toHaveCount(0);
+    }
+    await page.getByRole("button", { name: /Choose release:.*VS Marketplace/i }).click();
+    await expect(page.getByText(`${extensionId}@${version} · VS Marketplace`, { exact: true })).toBeVisible();
   }
-  await page.getByRole("button", { name: /Choose release:.*VS Marketplace/i }).click();
-  await expect(page.getByText(`${extensionId}@${version} · VS Marketplace`, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Start monitoring" }).click();
   return { watchRequests, productReads: () => productReads };
 }
@@ -127,11 +134,18 @@ for (const [label, product] of [
   });
 }
 
-for (const status of [409, 507]) {
+for (const status of [409, 503, 507]) {
   test(`guided setup never downgrades a failed exact watch POST (${status})`, async ({ page }) => {
     const error = "The selected baseline could not be saved.";
     const { watchRequests } = await installSetup(page, { status, response: { error } });
-    await expect(page.getByText(error, { exact: true })).toBeVisible();
+    if (status >= 500) {
+      await expect(page.getByText(`${error} Monitoring could not be confirmed. Open the workspace to refresh status before trying again.`, { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Start monitoring" })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Open workspace to check status" })).toBeVisible();
+    } else {
+      await expect(page.getByText(error, { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Start monitoring" })).toBeEnabled();
+    }
     await expect(page.getByText("Monitoring started", { exact: true })).toHaveCount(0);
     expect(watchRequests).toEqual([{ ...selection, baseline_scan_id: scanId }]);
   });
@@ -151,4 +165,17 @@ test("guided setup cannot promote a legacy receipt to confirmation", async ({ pa
   await expect(page.getByRole("button", { name: "Start monitoring" })).toBeDisabled();
   await expect(page.getByText("Monitoring started", { exact: true })).toHaveCount(0);
   expect(watchRequests).toEqual([selection]);
+});
+
+test("pinned guided setup preserves the selected report when receipt differs", async ({ page }) => {
+  const { watchRequests, productReads } = await installSetup(page, {
+    pinned: true,
+    response: { ...confirmed, baseline_scan_id: "22222222-2222-4222-8222-222222222222" },
+  });
+  await expect(page.getByText("The workspace did not confirm this exact scan as its baseline. Your selected release has been kept; open its report or refresh workspace status before trying again.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Monitor your selected release." })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open selected report" })).toHaveAttribute("href", `/extensions/${extensionId}/versions/${version}/scans/${scanId}`);
+  await expect(page.getByRole("button", { name: "Start monitoring" })).toBeDisabled();
+  expect(watchRequests).toEqual([{ extension_id: extensionId, version, baseline_scan_id: scanId }]);
+  expect(productReads()).toBe(0);
 });
