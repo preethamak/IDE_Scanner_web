@@ -19,9 +19,16 @@ export function freshScanGenerationRequested(): boolean {
 export function freshScanGenerationId(): string | null {
   if (!freshScanGenerationRequested()) return null;
   const id = runtimeEnv("ABSCISSA_SCAN_GENERATION_ID");
-  if (runtimeEnv("NEXT_PUBLIC_SITE_URL") !== "https://testui.abscissa.dev" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))
+  if (runtimeEnv("NEXT_PUBLIC_SITE_URL") !== "https://testui.abscissa.dev" || id.length !== 36 ||
+      runtimeEnv("MULTI_SCAN_ENABLED") === "true" || runtimeEnv("ABSCISSA_PREPARED_REPORT_OBJECT_WRITES") === "1" ||
+      runtimeEnv("ABSCISSA_REPORT_OBJECT_WRITES") === "1" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))
     throw new FreshScanGenerationUnavailableError();
   return id;
+}
+
+// Trust the actual Request URL, not forwarded headers supplied by a caller.
+export function freshScanRequestOriginMatches(request: Request): boolean {
+  return new URL(request.url).origin === "https://testui.abscissa.dev";
 }
 
 export function scanGenerationUnavailableResponse() {
