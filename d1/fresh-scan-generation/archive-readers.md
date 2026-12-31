@@ -5,12 +5,72 @@ This is a rehearsal and reader contract, not a production configuration change. 
 ## Before any cutover
 
 - Obtain owner approval for the scoped, private read-only metadata export and any new Cloudflare resources/payment setup. Do not export credentials, guest tokens, session hashes or report bodies to chat/logs. Use a private operator environment.
-- Use existing offline generation preflight against the authorized snapshots. Require zero schema mismatch, cross-generation scan/job collisions, unresolved provider/subject ACLs, running jobs, missing release membership or foreign-key failures. Resolve anomalies rather than dropping reports. Keep the complete existing databases and encrypted rollback manifest; never delete rows to create space.
+- Use existing offline generation preflight against the authorized snapshots. Require zero schema mismatch, cross-generation scan/job collisions, unresolved provider/subject ACLs, queued/running jobs, missing release membership or foreign-key failures. Resolve anomalies rather than dropping reports. Keep the complete existing databases and encrypted rollback manifest; never delete rows to create space.
 - Freeze dispatch/writers during the actual migration; keep the old primary and legacy databases read-only by application routing. D1 bindings do not themselves grant read-only enforcement; operators must ensure no old binding is used by a writer. Preserve account state, subscribers, guest access, releases and attestation exactly; reconstruct each source-specific pointer only from a verified report's original bytes and artifact digest. Copy pointer+ACL metadata, not duplicate chunks.
-- Create/verify fresh schema and exact fresh metadata generation with private operator approval. Use a separate staging deployment. The old primary must be bound as `ABSCISSA_PREVIOUS_SCAN_DATA` and existing archive as `ABSCISSA_LEGACY_SCAN_DATA`; these and `ABSCISSA_SCAN_DATA` must be distinct database IDs. Set `ABSCISSA_FRESH_SCAN_GENERATION=1` only at controlled cutover. Configure matching distinct `CLOUDFLARE_PREVIOUS_SCAN_DATABASE` and `CLOUDFLARE_LEGACY_SCAN_DATABASE` for publication workflows. Current primary deployment/database references intentionally remain unchanged in this PR; update them together once approval and staged verification exist. If object bodies are used, configure private read binding and separately scoped CLI `ABSCISSA_REPORT_OBJECT_BUCKET` / `CLOUDFLARE_REPORT_OBJECT_READ_TOKEN`, not public access.
+- Create/verify fresh schema and exact fresh metadata generation with private operator approval. Use a separate staging deployment. The old primary must be bound as `ABSCISSA_PREVIOUS_SCAN_DATA` and existing archive as `ABSCISSA_LEGACY_SCAN_DATA`; these and `ABSCISSA_SCAN_DATA` must be distinct database IDs. The source-only staging boundary below is still incompatible with the deployed scanner; do **not** set `ABSCISSA_FRESH_SCAN_GENERATION=1` in any hosted configuration. Configure matching distinct `CLOUDFLARE_PREVIOUS_SCAN_DATABASE` and `CLOUDFLARE_LEGACY_SCAN_DATABASE` for publication workflows. Current primary deployment/database references intentionally remain unchanged in this PR; update them together once approval and staged verification exist. If object bodies are used, configure private read binding and separately scoped CLI `ABSCISSA_REPORT_OBJECT_BUCKET` / `CLOUDFLARE_REPORT_OBJECT_READ_TOKEN`, not public access.
 - Existing inline/chunk/object reports still read through the original codec. Fresh archive markers select exactly one known historical generation and require matching scan, extension, version, artifact SHA and report-byte SHA. No fallback on damaged/missing pointers or primary-ID collision. Unpointed historical exact links need complete distinct archive bindings, current authorization and unique historical ID. Do not substitute latest releases.
 - Smoke-test real staged public report pages, attested old exact links, signed-in subscriber/stranger, guest token/wrong token, evidence export and preview digest, missing/malformed pointer and unavailable archive. Compare at least 100 representative permitted public/historical cases against the original report and ACL without disclosing private data. Verify dry-run publication validation, snapshot and activation validation all read the same exact digest. Confirm current queue writes only reach fresh DB via a synthetic staging job, no actual production dispatch.
 - Confirm capacity and quota headroom. Synthetic rehearsal of 10,000 distinct reports measured ~51 MB compact metadata and ~1.55 GB compressed sample estimate; these are not real billable storage or retention guarantees. Target fresh database <350 MB and existing object storage <8 GB as operational guardrails, plus daily read/write/request consumption <80% free limits. Measure actual representative Worker p95 CPU; aim <8 ms for a 10 ms free budget or defer object mode. Prepared scanner compression changes are parked until an intentional compatible release and pin; object/prepared-only writes remain off. Never silently upgrade paid plans.
 - Once staged parity and full CI pass, require explicit controlled operator decisions for production binding, resource/credential and scanner-release changes. Resume gradually after verification; snapshot new-generation writes for rollback and maintain ongoing capacity observability. If parity fails, keep existing read access, freeze new writes, restore verified prior bindings/flags and reconcile fresh-only deltas before replay. Do not delete either historical database or overwrite the old manifest.
 
 No account, database, bucket, token, flag, scanner release or production workflow is created/changed by this reader-only PR.
+
+## Staging-only queue and callback provenance rehearsal
+
+The existing fresh-generation flag remains off. The code now makes a declared
+fresh writer an explicit provider-selection decision, not a health indicator.
+It cannot downgrade to the registry binding or to Supabase on missing or
+ambiguous metadata. The default non-fresh provider contract remains unchanged.
+An isolated future staging deployment would require all five distinct D1
+handles (current, previous, legacy, registry and agent), exact staging origin
+`https://testui.abscissa.dev`, and a private operator-assigned, canonical UUID
+`ABSCISSA_SCAN_GENERATION_ID`. That UUID is an opaque immutable generation
+identifier, not a credential, a D1 database ID, or a proof that the physical
+bindings are distinct. Never reuse it on writer rotation. The offline metadata
+preflight and operator verification of actual IDs are still necessary.
+
+For a future paired runner protocol, authenticated canonical enqueue and claim
+requests include exact `scan_generation`, echoed in the success response.
+A signed result/failure callback includes the same value inside its already
+HMAC-verified JSON bytes, before current-job lookup. Missing, stale or
+noncanonical generation values are rejected with a sanitized HTTP 409, without
+looking up or updating either archive; an invalid topology returns HTTP 503
+without changing providers. The callback only addresses a current claimed job
+(or an existing terminal receipt); a previous-only/unknown ID returns 404
+without a fake failure acknowledgment. A repeated success keeps the existing
+report ID, a late failure cannot regress a durably saved result, and queued
+jobs cannot be finalized without claim. Exact historical reads still use the
+existing identity, digest and subscriber/guest ACL path, not this worker token.
+The exact read path cannot silently obtain a similarly named scan via a different
+SQL provider in fresh mode.
+
+**Interoperability remains blocked**: the existing deployed scanner workflow
+has no generation-aware enqueue/claim/callback or staging-origin-bound dispatch
+contract. User/guest intake is explicitly unavailable and the main scanner
+dispatch is suppressed in fresh mode. This PR does not connect the scanner,
+activate this feature or prove real dispatch/throughput; a matching reviewed
+scanner protocol, staging callback origin and operator approval remain
+required. No configuration, migration directory, workflow, paid service,
+production route or binding is modified. Neither a UUID nor this source-only
+boundary proves that the worker's attempt is still live; same-generation
+attempt fencing, cutover queue drain, source/target DB identity, old metadata
+collision reconciliation, batch recovery, and credential isolation must also be
+reviewed before activation. Do not use this code as authorization to run a
+hosted staging canary.
+
+Run the offline route fixture with repository dependencies:
+
+```sh
+npx vitest run lib/cloudflareFreshGenerationRoutes.test.ts lib/cloudflareFreshPrimaryBinding.test.ts
+```
+
+It executes actual authenticated enqueue, claim, signed callback, exact report,
+public-intake and progress handlers against synthetic `:memory:` SQLite
+fixtures using the repository migrations. Previous and legacy databases are
+read-only, with independently mapped current user subjects; registry/agent
+and compatibility providers are tripwires. A fixture-only synthetic attested
+publication row tests exact visibility after a successful candidate callback,
+not the production publication decision. Assertions check old-generation
+requests, missing identity, malformed/aliased bindings, valid idempotent
+receipt, archive ACLs, and the disabled-mode wire compatibility. This does
+not exercise real D1 limits or the actual scanner's remote protocol.
