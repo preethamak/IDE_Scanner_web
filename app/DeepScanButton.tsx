@@ -33,6 +33,11 @@ type ExistingJob = {
   dispatch?: string;
 } | null;
 
+function isTypedStoragePause(status: number, code: unknown): boolean {
+  return (status === 507 && code === "scan_storage_capacity_exceeded")
+    || (status === 429 && (code === "daily_read_quota" || code === "daily_write_quota"));
+}
+
 async function fetchDeepScanHealth(): Promise<Health> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 5_000);
@@ -106,6 +111,7 @@ export default function DeepScanButton({
   >("checking");
   const [message, setMessage] = useState("");
   const [jobId, setJobId] = useState("");
+  const [progressPaused, setProgressPaused] = useState(false);
   const [reportUrl, setReportUrl] = useState("");
   const [signedOut, setSignedOut] = useState(false);
   const [guestTrialAvailable, setGuestTrialAvailable] = useState(false);
@@ -187,7 +193,7 @@ export default function DeepScanButton({
   }, [db, extensionId, version, showReportLink, unsupported]);
 
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId || progressPaused) return;
     const startedAt = Date.now();
     let requestInFlight = false;
     let consecutiveFailures = 0;
@@ -201,6 +207,7 @@ export default function DeepScanButton({
         error?: string;
         guest_trial_remaining?: number;
         guest_trial_available?: boolean;
+        code?: string;
       };
       try {
         const headers = await browserAuthHeaders(db);
@@ -224,6 +231,15 @@ export default function DeepScanButton({
           "Your session expired. Sign in again to continue following this scan.",
         );
         window.clearInterval(timer);
+        return;
+      }
+      if (isTypedStoragePause(response.status, body.code)) {
+        window.clearInterval(timer);
+        setProgressPaused(true);
+        setHealth("storage_unavailable");
+        setMessage(response.status === 507
+          ? "Scan storage is at capacity. Automatic progress checks are paused; current scan status is unverified. Refresh after storage is restored."
+          : `The scan queue has reached its daily database ${body.code === "daily_read_quota" ? "read" : "write"} limit. Automatic progress checks are paused; current scan status is unverified. Refresh after the limit resets.`);
         return;
       }
       if (typeof body.guest_trial_remaining === "number") {
@@ -300,7 +316,7 @@ export default function DeepScanButton({
       }
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [db, jobId, router, extensionId, version, showReportLink]);
+  }, [db, jobId, router, extensionId, version, showReportLink, progressPaused]);
 
   async function queue() {
     if (unsupported) return;
@@ -361,8 +377,7 @@ export default function DeepScanButton({
         setGuestTrialRemaining(0);
         setGuestTrialExhausted(true);
       }
-      if ((response.status === 507 && body.code === "scan_storage_capacity_exceeded")
-        || (response.status === 429 && ["daily_read_quota", "daily_write_quota"].includes(String(body.code)))) {
+      if (isTypedStoragePause(response.status, body.code)) {
         setHealth("storage_unavailable");
       }
       setState("error");
@@ -457,6 +472,8 @@ export default function DeepScanButton({
           <>
             <LoaderCircle className="spin" size={16} /> Queueing
           </>
+        ) : progressPaused && (state === "queued" || state === "running") ? (
+          `Progress paused (last status: ${state})`
         ) : state === "queued" ? (
           "Queued"
         ) : state === "running" ? (
@@ -503,7 +520,7 @@ export default function DeepScanButton({
       ) : null}
       {storageUnavailable ? (
         <span className="actionError" role="status">
-          {state === "error" && message
+          {(progressPaused || state === "error") && message
             ? message
             : "Scan storage is temporarily unavailable. New scans are paused and progress may be delayed."}
         </span>
