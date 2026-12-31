@@ -7,6 +7,7 @@ import { scanProgressColumns, scanProgressPayload } from "@/lib/scanProgress";
 import { cloudflareGuestTrialStatus, cloudflarePrivateAvailable, cloudflareScanProgress, getCloudflareGuestJob, guestTrialToken } from "@/lib/cloudflareDeepScan";
 import { privateDb } from "@/lib/cloudflarePrivate";
 import { getSupabaseGuestJob, supabaseGuestTrialStatus } from "@/lib/supabaseGuestTrial";
+import { classifyD1ScanQueueError, isD1ProviderError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 
 export const dynamic = "force-dynamic";
 
@@ -88,6 +89,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     }
     return NextResponse.json(await scanProgressPayload(service, data));
   } catch (error) {
+    if (isD1ProviderError(error)) {
+      const failure = scanQueueFailureResponse(classifyD1ScanQueueError(error));
+      return NextResponse.json(failure.body, { status: failure.status, headers: failure.headers });
+    }
     return NextResponse.json({ error: error instanceof Error ? error.message : "Scan lookup failed." }, { status: 502 });
   }
 }
