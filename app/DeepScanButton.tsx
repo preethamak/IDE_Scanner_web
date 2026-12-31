@@ -85,19 +85,27 @@ async function fetchExistingJob(
   }
 }
 
-export default function DeepScanButton({
-  extensionId,
-  version,
-  showReportLink = true,
-  scanSupported,
-  scanSupportReason,
-}: {
+type DeepScanButtonProps = {
   extensionId: string;
   version: string;
   showReportLink?: boolean;
   scanSupported?: boolean;
   scanSupportReason?: string;
-}) {
+};
+
+export default function DeepScanButton(props: DeepScanButtonProps) {
+  // The profile route can refresh to a newer release without remounting its
+  // client subtree. Job, paused progress and report state belong to one release.
+  return <DeepScanControl key={JSON.stringify([props.extensionId, props.version])} {...props} />;
+}
+
+function DeepScanControl({
+  extensionId,
+  version,
+  showReportLink = true,
+  scanSupported,
+  scanSupportReason,
+}: DeepScanButtonProps) {
   const db = useMemo(() => browserDb(), []);
   const router = useRouter();
   const [state, setState] = useState<ScanState>("idle");
