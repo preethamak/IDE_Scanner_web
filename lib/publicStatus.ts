@@ -48,14 +48,15 @@ type HealthInput = {
 export function evaluatePublicStatus(input: HealthInput): PublicStatus {
   const now = input.now ?? new Date();
   const checkedAt = now.toISOString();
-  const refreshAge = input.newestRegistryRefresh
-    ? now.getTime() - new Date(input.newestRegistryRefresh).getTime()
+  const refreshTime = input.newestRegistryRefresh ? Date.parse(input.newestRegistryRefresh) : NaN;
+  const refreshAge = Number.isFinite(refreshTime) && refreshTime <= now.getTime()
+    ? now.getTime() - refreshTime
     : null;
   const services: PublicService[] = [
     service(
       "registry",
       "Extension registry",
-      "Marketplace discovery and public release freshness.",
+      "Marketplace discovery and registry index refresh; not report age.",
       refreshAge === null
         ? "unknown"
         : refreshAge <= 24 * 60 * 60_000
@@ -63,9 +64,9 @@ export function evaluatePublicStatus(input: HealthInput): PublicStatus {
           : refreshAge <= 72 * 60 * 60_000
             ? "degraded"
             : "outage",
-      input.newestRegistryRefresh
-        ? `Last successful refresh ${formatAge(refreshAge!)} ago.`
-        : "No successful refresh timestamp is available.",
+      refreshAge !== null
+        ? `Last registry index refresh ${formatAge(refreshAge)} ago.`
+        : "No registry source refresh timestamp is available.",
       checkedAt,
     ),
     service(
@@ -92,8 +93,8 @@ export function evaluatePublicStatus(input: HealthInput): PublicStatus {
     ),
     service(
       "analysis",
-      "Analysis publication",
-      "Canonical report completion during the last 24 hours.",
+      "Scan execution",
+      "Observed scan outcomes during the last 24 hours; not published-report freshness.",
       rateState(input.scanFailureRate),
       rateDetail(input.scanFailureRate, "scan"),
       checkedAt,
@@ -230,14 +231,15 @@ async function fetchPublicStatus(): Promise<PublicStatus> {
     const mirror = await getPublicRegistrySnapshot();
     if (mirror) {
       const refreshes = Object.values(mirror.metrics.freshness).filter(
-        (value): value is string => Boolean(value),
-      );
+        (value): value is string => typeof value === "string"
+          && Number.isFinite(Date.parse(value)) && Date.parse(value) <= Date.now(),
+      ).sort((left, right) => Date.parse(left) - Date.parse(right));
       return evaluatePublicStatus({
         runner: availability,
         readLimit,
         databaseReachable: false,
         publicMirrorAvailable: true,
-        newestRegistryRefresh: refreshes.sort().at(-1) || mirror.generated_at,
+        newestRegistryRefresh: refreshes.at(-1) || null,
         scanFailureRate: null,
         notificationFailureRate: null,
       });
