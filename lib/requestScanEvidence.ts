@@ -3,7 +3,8 @@ import "server-only";
 import { attachReportNotice } from "@/lib/admin/reportNotices";
 import { authenticated } from "@/lib/auth";
 import { cloudflarePrivateAvailable, getCloudflareAuthorizedScanProduct, getCloudflareAuthorizedVersionProduct } from "@/lib/cloudflareDeepScan";
-import { parseCookies } from "@/lib/cloudflarePrivate";
+import { parseCookies, privateDb } from "@/lib/cloudflarePrivate";
+import { freshScanGenerationRequested } from "./scanGenerationState";
 import { getPublishedVersionScanProduct, getVersionProduct, getVersionScanProduct } from "@/lib/productData";
 import { serverDb } from "@/lib/supabaseServer";
 import { runtimeSupabase } from "@/lib/supabaseRuntime";
@@ -14,6 +15,8 @@ export async function requestScanEvidence(request: Request, readerOptions: { inc
   // already attach notice state. Compare opts in to one bounded exact notice
   // lookup after access is established; public/legacy wrappers are unchanged.
   const withOwnedNotice = (product: Record<string, unknown>) => readerOptions.includeOwnedNotice ? attachReportNotice(product) : product;
+  const fresh = freshScanGenerationRequested();
+  if (fresh) privateDb(); // reject ambiguous/missing generation before any exact evidence lookup
   const cloudflare = cloudflarePrivateAvailable();
   const session = await authenticated(request).catch(() => null);
   let guestTrialToken = "";
@@ -31,7 +34,7 @@ export async function requestScanEvidence(request: Request, readerOptions: { inc
       return getPublishedVersionScanProduct(id, version, scanId);
     }, { signedIn: false });
   }
-  const client = session.db || (cloudflare ? runtimeSupabase() : await serverDb().catch(() => null));
+  const client = fresh ? null : session.db || (cloudflare ? runtimeSupabase() : await serverDb().catch(() => null));
   const userId = session.provider === "cloudflare" ? session.user.id : undefined;
   return Object.assign(async (id: string, version: string, scanId?: string) => {
     const options = { skipCloudflareCatalog: true, authorizedUserId: userId, guestTrialToken };
