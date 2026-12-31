@@ -2,6 +2,8 @@ import { createRequire } from "node:module";
 import { afterEach, expect, it, vi } from "vitest";
 import { deliverCloudflareNotifications } from "./cloudflareNotificationQueue";
 
+const notificationKey = "fake-routing-test-key";
+
 type SqlValue = string | number | null;
 type Statement = {
   run: (...args: SqlValue[]) => unknown;
@@ -41,8 +43,8 @@ it("leaves email and Jira for authenticated delivery without blocking a due webh
     vi.stubGlobal("fetch", fetch);
     const state = sqlite.prepare("SELECT status, attempts FROM app_notification_deliveries WHERE id=?");
 
-    await expect(deliverCloudflareNotifications(db as never, now)).resolves.toEqual({
-      attempted: 1, sent: 1, failed: 0, dead_lettered: 0,
+    await expect(deliverCloudflareNotifications(db as never, now, undefined, notificationKey)).resolves.toEqual({
+      attempted: 1, sent: 1, failed: 0, dead_lettered: 0, deferred: 0,
     });
     expect(fetch).toHaveBeenCalledExactlyOnceWith("https://sink.example.test/webhook", expect.any(Object));
     expect(state.get("jira")).toMatchObject({ status: "failed", attempts: 2 });
@@ -53,7 +55,7 @@ it("leaves email and Jira for authenticated delivery without blocking a due webh
     const authenticatedRequest = vi.fn(() => ({
       destination: "https://sink.example.test/authenticated", payload: {}, headers: {},
     }));
-    await expect(deliverCloudflareNotifications(db as never, now, authenticatedRequest)).resolves.toMatchObject({ sent: 50, failed: 0 });
+    await expect(deliverCloudflareNotifications(db as never, now, authenticatedRequest, notificationKey)).resolves.toMatchObject({ sent: 50, failed: 0 });
     expect(authenticatedRequest).toHaveBeenCalledWith("jira_cloud", '{"site":"https://example.atlassian.net"}', {});
     expect(authenticatedRequest).toHaveBeenCalledWith("email_resend", "test@example.test", {});
     const sent = sqlite.prepare("SELECT COUNT(*) AS count FROM app_notification_deliveries WHERE status='sent'");

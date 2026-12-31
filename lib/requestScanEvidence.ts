@@ -1,5 +1,6 @@
 import "server-only";
 
+import { attachReportNotice } from "@/lib/admin/reportNotices";
 import { authenticated } from "@/lib/auth";
 import { cloudflarePrivateAvailable, getCloudflareAuthorizedScanProduct, getCloudflareAuthorizedVersionProduct } from "@/lib/cloudflareDeepScan";
 import { parseCookies } from "@/lib/cloudflarePrivate";
@@ -8,7 +9,11 @@ import { serverDb } from "@/lib/supabaseServer";
 import { runtimeSupabase } from "@/lib/supabaseRuntime";
 
 /** Use the immutable report's access rules for export and comparison too. */
-export async function requestScanEvidence(request: Request) {
+export async function requestScanEvidence(request: Request, readerOptions: { includeOwnedNotice?: boolean } = {}) {
+  // Direct authorized owner/guest reads bypass productData wrappers that
+  // already attach notice state. Compare opts in to one bounded exact notice
+  // lookup after access is established; public/legacy wrappers are unchanged.
+  const withOwnedNotice = (product: Record<string, unknown>) => readerOptions.includeOwnedNotice ? attachReportNotice(product) : product;
   const cloudflare = cloudflarePrivateAvailable();
   const session = await authenticated(request).catch(() => null);
   let guestTrialToken = "";
@@ -21,7 +26,7 @@ export async function requestScanEvidence(request: Request) {
         const owned = scanId
           ? await getCloudflareAuthorizedScanProduct(id, version, scanId, undefined, guestTrialToken)
           : await getCloudflareAuthorizedVersionProduct(id, version, undefined, guestTrialToken);
-        if (owned) return owned;
+        if (owned) return withOwnedNotice(owned);
       }
       return getPublishedVersionScanProduct(id, version, scanId);
     }, { signedIn: false });
@@ -36,7 +41,7 @@ export async function requestScanEvidence(request: Request) {
     }
     if (cloudflare && (userId || guestTrialToken)) {
       const owned = await getCloudflareAuthorizedVersionProduct(id, version, userId, guestTrialToken);
-      if (owned) return owned;
+      if (owned) return withOwnedNotice(owned);
     }
     const summary = await getVersionProduct(id, version, client || undefined);
     const scan = summary?.scan as Record<string, unknown> | null | undefined;

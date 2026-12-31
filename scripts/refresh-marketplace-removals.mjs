@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 
 export function parseMarketplaceRemovals(markdown) {
   const rows = new Map();
-  const entries = /^\s*\|\s*([\w-]{1,128}\.[\w.-]{1,128})\s*\|\s*(\d{1,2})\/(\d{1,2})\/(\d{4})\s*\|\s*([A-Za-z][A-Za-z ,/-]{0,48}?)\s*(?:\||$)/gm;
+  const entries = /^[^\S\r\n]*\|[^\S\r\n]*([\w-]{1,128}\.[\w.-]{1,128})[^\S\r\n]*\|[^\S\r\n]*(\d{1,2})\/(\d{1,2})\/(\d{4})[^\S\r\n]*\|[^\S\r\n]*([A-Za-z][A-Za-z ,/-]{0,48}?)[^\S\r\n]*(?:\||\r?$)/gm;
   for (const [, id, month, day, year, reason] of markdown.matchAll(entries)) {
     const date = year + "-" + month.padStart(2, "0") + "-" + day.padStart(2, "0");
     const parsed = new Date(date);

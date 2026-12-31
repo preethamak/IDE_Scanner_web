@@ -50,6 +50,9 @@ if (!/^[0-9a-f]{40}$/.test(scannerBuild)) {
   );
 }
 
+// Validate the pinned input before any remote D1 read or write.
+const pinnedManifest = manifestPath ? readCandidateManifest(await readFile(manifestPath, "utf8"), manifestSha, scannerBuild) : null;
+
 if (requireActiveRelease) {
   const active = queryD1(`
     SELECT r.id,r.scanner_build,r.expected_reports,r.report_count_at_activation,
@@ -78,7 +81,6 @@ if (requireActiveRelease) {
   }
 }
 
-const pinnedManifest = manifestPath ? readCandidateManifest(await readFile(manifestPath, "utf8"), manifestSha, scannerBuild) : null;
 const rows = freshSince || pinnedManifest ? [] : queryD1(`
   SELECT extension_id,chunk_index,payload
   FROM registry_product_chunks
@@ -335,9 +337,13 @@ function isDailyRowReadLimitError(error) {
           .filter(Boolean)
           .join("\n")
       : String(error);
-  return (
-    message.includes("code: 7500") || message.includes("daily row read limit")
-  );
+  // D1 reuses code 7500 for storage and other failures. Only explicit
+  // read-quota evidence allows a successful write with deferred read-back.
+  // Conflicting capacity/write-quota evidence is a real failure.
+  if (/exceeded maximum (?:db|database) size|(?:database|storage) size limit|maximum account storage limit|\bSQLITE_FULL\b|daily row[-\s]+write(?:s)? limit|free tier daily row writes/i.test(message)) {
+    return false;
+  }
+  return /daily row[-\s]+read(?:s)? limit|free tier daily row reads/i.test(message);
 }
 
 function boundedInteger(name, fallback, minimum, maximum) {

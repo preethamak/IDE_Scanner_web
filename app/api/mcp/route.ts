@@ -3,10 +3,9 @@ import { buildExtensionPolicyBundle } from "@/lib/extensionPolicy";
 import { recordOperationalEvent } from "@/lib/admin/telemetry";
 import { NextResponse } from "next/server";
 import { rankAlternatives } from "@/lib/alternatives";
-import { isValidGateCheck, lookupGateVerdict } from "@/lib/gateLookup";
-import { getBadgeDecision, getPublicVersionSummary, getPublicAnalysisHistory, getPublicInventory, getPublishedVersionScanProduct, listCatalog } from "@/lib/productData";
-import { publicDb } from "@/lib/supabase";
-import { deriveTrustTier } from "@/lib/trustTiers";
+import { compareAssessmentRecommendation, summarizeAssessment } from "@/lib/extensionComparison";
+import { formatGateResult, isValidGateCheck, lookupGateVerdict } from "@/lib/gateLookup";
+import { getPublicVersionSummary, getPublicAnalysisHistory, getPublicInventory, getPublishedVersionScanProduct, listCatalog } from "@/lib/productData";
 import { validBearerSecret } from "@/lib/internalRunnerAuth";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { getActiveRuleCatalog } from "@/lib/activeRuleCatalog";
@@ -199,7 +198,7 @@ const TOOLS = [
     name: "compare_extension_releases", title: "Compare two extension releases",
     description: "Compare published GuardRails evidence for two exact versions before approving an update. Missing analysis remains unknown, never approval.",
     inputSchema: { type: "object", properties: { extension: { type: "string" }, from_version: { type: "string" }, to_version: { type: "string" } }, required: ["extension", "from_version", "to_version"] },
-    outputSchema: { type: "object", required: ["extension", "from", "to", "changes", "recommendation"], properties: { extension: { type: "string" }, from: { type: "object" }, to: { type: "object" }, changes: { type: "object" }, recommendation: { type: "string" } } },
+    outputSchema: { type: "object", required: ["extension", "from", "to", "changes", "recommendation"], properties: { extension: { type: "string" }, from: { type: "object" }, to: { type: "object" }, evidence_comparable: { type: "boolean" }, changes: { type: "object" }, recommendation: { type: "string" } } },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   },
   {
@@ -509,8 +508,8 @@ async function handleToolCall(id: JsonRpcId, params: Record<string, unknown>, re
 }
 
 function recommendation(decision: string | null, verdict?: string): string {
-  if (decision === "allow") return "safe to recommend";
   if (decision === "block" || verdict === "fail") return "do not recommend";
+  if (decision === "allow") return "safe to recommend";
   return "needs human review";
 }
 
@@ -524,9 +523,7 @@ async function checkExtensionRisk(args: Record<string, unknown>, origin: string)
   if (version) {
     const check = { extension, version };
     if (!isValidGateCheck(check)) return toolError("Provide a valid version string, e.g. 1.2.3.");
-    const db = publicDb();
-    if (!db) return toolError("The analysis backend is unavailable.", "BACKEND_UNAVAILABLE");
-    const result = await lookupGateVerdict(db, check, false);
+    const result = await lookupGateVerdict(check, false);
     return toolJson({
       extension,
       version,
@@ -544,34 +541,18 @@ async function checkExtensionRisk(args: Record<string, unknown>, origin: string)
     });
   }
 
-  const decision = await getBadgeDecision(extension);
-  if (!decision.found || !decision.decision) {
-    return toolJson({
-      extension,
-      version: null,
-      verdict: "unreviewed",
-      decision: null,
-      severity: null,
-      public_outcome: null,
-      reason: "No completed public analysis exists for this extension. This is not an approval.",
-      report_url: `${origin}/extensions/${encodeURIComponent(extension)}`,
-      recommendation: "needs human review",
-    });
-  }
-  const tier = deriveTrustTier(decision);
+  // A versionless badge is not an exact current policy approval.
+  // Ask for the release explicitly instead of silently inferring a candidate.
   return toolJson({
     extension,
-    version: decision.version,
-    verdict: decision.decision === "allow" ? "pass" : "fail",
-    decision: decision.decision,
+    version: null,
+    verdict: "unreviewed",
+    decision: null,
     severity: null,
-    public_outcome: decision.public_outcome,
-    trust_tier: tier.tier,
-    trust_summary: tier.summary,
-    scanned_at: decision.scanned_at,
-    reason: `Latest completed public analysis of version ${decision.version} decided "${decision.decision}".`,
+    public_outcome: null,
+    reason: "Provide the exact installed extension version for a current policy gate. This is not an approval.",
     report_url: `${origin}/extensions/${encodeURIComponent(extension)}`,
-    recommendation: recommendation(decision.decision),
+    recommendation: "needs human review",
   });
 }
 
@@ -737,8 +718,23 @@ async function compareExtensionReleases(args: Record<string, unknown>, origin: s
   if (!validReleaseVersion(fromVersion) || !validReleaseVersion(toVersion) || fromVersion === toVersion) return toolError("Provide two different non-empty exact release versions.");
   const [fromProduct, toProduct] = await Promise.all([getPublishedVersionScanProduct(extension, fromVersion), getPublishedVersionScanProduct(extension, toVersion)]);
   const from = releaseComparisonSide(extension, fromVersion, fromProduct, origin); const to = releaseComparisonSide(extension, toVersion, toProduct, origin);
-  const unknown = from.analysis_state !== "analyzed" || to.analysis_state !== "analyzed";
-  return toolJson({ extension, from: omitFindingIds(from), to: omitFindingIds(to), changes: { decision: from.decision !== to.decision, severity: from.severity !== to.severity, coverage_percent: from.coverage_percent !== to.coverage_percent, artifact_sha256: from.artifact_sha256 !== to.artifact_sha256, added_finding_ids: to.finding_ids.filter((id) => !from.finding_ids.includes(id)), removed_finding_ids: from.finding_ids.filter((id) => !to.finding_ids.includes(id)) }, recommendation: unknown ? "needs human review" : recommendation(to.decision), note: unknown ? "At least one exact release has no completed published analysis. This comparison is not an approval." : "Compare the exact release evidence with your workspace policy and approval history before installing the candidate." });
+  const evidenceComparable = from.analysis_state === "analyzed" && to.analysis_state === "analyzed";
+  const candidateScan = toProduct?.scan && typeof toProduct.scan === "object" ? toProduct.scan as Record<string, unknown> : null;
+  const gatePass = Boolean(candidateScan && to.assessment_state === "current" && formatGateResult({ extension, version: toVersion }, candidateScan, false).verdict === "pass");
+  const assessment = compareAssessmentRecommendation(from, to, gatePass);
+  return toolJson({
+    extension, from: omitFindingIds(from), to: omitFindingIds(to), evidence_comparable: evidenceComparable,
+    changes: {
+      decision: evidenceComparable ? from.decision !== to.decision : null,
+      severity: evidenceComparable ? from.severity !== to.severity : null,
+      coverage_percent: evidenceComparable ? from.coverage_percent !== to.coverage_percent : null,
+      artifact_sha256: evidenceComparable ? from.artifact_sha256 !== to.artifact_sha256 : null,
+      assessment_state: from.assessment_state !== to.assessment_state,
+      added_finding_ids: evidenceComparable ? to.finding_ids.filter(id => !from.finding_ids.includes(id)) : null,
+      removed_finding_ids: evidenceComparable ? from.finding_ids.filter(id => !to.finding_ids.includes(id)) : null,
+    },
+    ...assessment,
+  });
 }
 
 function validReleaseVersion(value: string) { return value.length > 0 && value.length <= 120 && !/[\r\n]/.test(value); }
@@ -747,7 +743,15 @@ function numberValue(value: unknown) { return typeof value === "number" && Numbe
 function releaseComparisonSide(extension: string, version: string, product: Record<string, unknown> | null, origin: string) {
   const record = product || {}; const scan = record.scan && typeof record.scan === "object" ? record.scan as Record<string, unknown> : null; const findings = Array.isArray(record.findings) ? record.findings : [];
   const scanId = stringValue(scan?.id); const artifact = stringValue(scan?.artifact_sha256) || stringValue((scan?.artifact_identity as Record<string, unknown> | undefined)?.sha256);
-  return { version, analysis_state: scan ? "analyzed" : product ? "unreviewed" : "not_found", decision: stringValue(scan?.decision), severity: stringValue(scan?.severity), coverage_percent: numberValue(scan?.coverage_percent), artifact_sha256: artifact, scanner_build: stringValue(scan?.scanner_build), ruleset_version: stringValue(scan?.ruleset_version), report_url: scanId ? `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}`, finding_ids: [...new Set(findings.map((finding) => stringValue((finding as Record<string, unknown>).rule_id)).filter((id): id is string => Boolean(id)))].sort() };
+  return {
+    version, scan_id: scanId,
+    analysis_state: scan ? scanId && scan.analysis_status === "complete" ? "analyzed" : "incomplete" : product ? "unreviewed" : "not_found",
+    analysis_status: stringValue(scan?.analysis_status),
+    decision: stringValue(scan?.decision), severity: stringValue(scan?.severity), coverage_percent: numberValue(scan?.coverage_percent), artifact_sha256: artifact,
+    scanner_build: stringValue(scan?.scanner_build), ruleset_version: stringValue(scan?.ruleset_version), ...summarizeAssessment(scan),
+    report_url: scanId ? `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}`,
+    finding_ids: [...new Set(findings.map((finding) => stringValue((finding as Record<string, unknown>).rule_id)).filter((id): id is string => Boolean(id)))].sort(),
+  };
 }
 function omitFindingIds(side: ReturnType<typeof releaseComparisonSide>) { const { finding_ids: _findingIds, ...result } = side; return result; }
 

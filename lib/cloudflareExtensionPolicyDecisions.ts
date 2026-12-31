@@ -1,6 +1,5 @@
 import { privateDb } from "@/lib/cloudflarePrivate";
-import { readStoredReportJson } from "@/lib/cloudflareReportJson";
-import { reportObjectBucket } from "@/lib/cloudflareReportObjectBucket";
+import { readGenerationReportJson } from "@/lib/cloudflareGenerationReportReader";
 import type { ExtensionPolicyDecisionRow } from "@/lib/extensionPolicy";
 
 export async function cloudflareExtensionPolicyDecisions(workspaceDecisions: Array<Record<string, unknown>>): Promise<ExtensionPolicyDecisionRow[]> {
@@ -47,7 +46,7 @@ async function cloudflareReportFields(
   version: string,
 ): Promise<Record<string, unknown>> {
   if (!row?.report_json || !row.scan_id) return {};
-  const reportJson = await readStoredReportJson(String(row.scan_id), String(row.report_json), privateDb(), reportObjectBucket());
+  const reportJson = await readGenerationReportJson(String(row.scan_id), String(row.report_json), privateDb());
   if (!reportJson) return {};
   let bundle: Record<string, unknown>;
   try {
@@ -73,6 +72,11 @@ async function cloudflareReportFields(
     scanner_build: String(metadata.scanner_build || detail.scanner_build || "unknown"),
     policy_version: String(metadata.policy_version || detail.policy_version || "unknown"),
     score_schema_version: String(detail.score_schema_version || metadata.score_schema_version || "unknown"),
+    // Only used internally to detect known same-version identity conflicts in
+    // the policy builder; never export a raw report or identity object.
+    artifact_identity: detail.artifact_identity,
+    registry: detail.registry,
+    target_platform: detail.target_platform,
     analysis_status: String(detail.analysis_status || "unknown"),
     coverage_percent: numberValue(coverage.coverage_percent),
     risk_score: numberValue(detail.risk_score),
