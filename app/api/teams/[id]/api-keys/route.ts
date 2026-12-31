@@ -18,7 +18,7 @@ export async function GET(request: Request, context: Context) {
     const { user, provider } = await authenticated(request);
     const { id } = await context.params;
     await requireTeamRole(id, user.id, ["owner", "admin", "analyst", "viewer"]);
-    if (provider === "cloudflare") return NextResponse.json({ api_keys: await listCloudflareApiKeys(id) }, { headers: { "Cache-Control": "private, no-store" } });
+    if (provider === "cloudflare") return NextResponse.json({ api_keys: await listCloudflareApiKeys(id), available_scopes: API_KEY_SCOPES }, { headers: { "Cache-Control": "private, no-store" } });
     const db = serviceDb();
     const { data, error } = await db
       .from("api_keys")
@@ -27,7 +27,7 @@ export async function GET(request: Request, context: Context) {
       .order("created_at", { ascending: false });
     if (error) throw error;
     return NextResponse.json(
-      { api_keys: data || [] },
+      { api_keys: data || [], available_scopes: ["gate:read"] },
       { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (error) {

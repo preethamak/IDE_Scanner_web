@@ -21,6 +21,8 @@ export default function ApiKeysPanel({ teamId, getAuthHeaders }: { teamId: strin
   const [keys, setKeys] = useState<ApiKeyRow[]>([]);
   const [message, setMessage] = useState("");
   const [label, setLabel] = useState("");
+  const [collectorAvailable, setCollectorAvailable] = useState(false);
+  const [keyPurpose, setKeyPurpose] = useState<"gate" | "collector" | "both">("gate");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
   const [issued, setIssued] = useState<{ label: string; key: string } | null>(null);
@@ -40,7 +42,10 @@ export default function ApiKeysPanel({ teamId, getAuthHeaders }: { teamId: strin
       if (!response.ok) { setMessage(String(body.error || "API keys could not be loaded.")); setState("error"); return; }
       const usageBody = await usageResponse.json().catch(() => ({}));
       setKeys(Array.isArray(body.api_keys) ? body.api_keys : []);
-      setUsage(usageResponse.ok && Array.isArray(usageBody.usage) ? usageBody.usage : null);
+      const supportsCollector = Array.isArray(body.available_scopes) && body.available_scopes.includes("collector:write");
+      setCollectorAvailable(supportsCollector);
+      if (!supportsCollector) setKeyPurpose("gate");
+      setUsage(usageResponse.ok && usageBody.available !== false && Array.isArray(usageBody.usage) ? usageBody.usage : null);
       setState("ready");
     } catch { setMessage("API keys could not be loaded."); setState("error"); }
   }, [getAuthHeaders, teamId]);
@@ -50,13 +55,15 @@ export default function ApiKeysPanel({ teamId, getAuthHeaders }: { teamId: strin
   async function createKey() {
     const trimmed = label.trim();
     if (!trimmed) { setCreateError("Give this key a label, e.g. \"CI pipeline\"."); return; }
+    const scopes = keyPurpose === "both" ? ["gate:read", "collector:write"]
+      : [keyPurpose === "collector" ? "collector:write" : "gate:read"];
     setCreating(true); setCreateError(""); setIssued(null); setCopied(false);
     try {
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/teams/${encodeURIComponent(teamId)}/api-keys`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ label: trimmed, scopes: ["gate:read"] }),
+        body: JSON.stringify({ label: trimmed, scopes }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) { setCreateError(String(body.error || "The key could not be created.")); setCreating(false); return; }
@@ -122,6 +129,17 @@ export default function ApiKeysPanel({ teamId, getAuthHeaders }: { teamId: strin
           aria-label="New API key label"
           maxLength={80}
         />
+        {collectorAvailable ? (
+          <select
+            aria-label="API key permissions"
+            value={keyPurpose}
+            onChange={(event) => setKeyPurpose(event.target.value as typeof keyPurpose)}
+          >
+            <option value="gate">Read CI gates</option>
+            <option value="collector">Submit inventory</option>
+            <option value="both">Read gates and submit inventory</option>
+          </select>
+        ) : null}
         <button onClick={() => void createKey()} disabled={creating}>
           <Plus /> {creating ? "Creating…" : "Create key"}
         </button>

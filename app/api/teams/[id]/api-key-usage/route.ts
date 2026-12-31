@@ -13,7 +13,7 @@ export async function GET(request: Request, context: Context) {
     const { id } = await context.params;
     await requireTeamRole(id, user.id, ["owner", "admin"]);
     if (provider === "cloudflare") {
-      return NextResponse.json({ usage: [] }, { headers: { "Cache-Control": "private, no-store" } });
+      return NextResponse.json({ usage: [], available: false }, { headers: { "Cache-Control": "private, no-store" } });
     }
     const url = new URL(request.url);
     const requestedKey = url.searchParams.get("key_id");
