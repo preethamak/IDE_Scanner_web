@@ -353,6 +353,13 @@ describe("fresh scan generation through actual authenticated route entry points 
     delete env.ABSCISSA_PREVIOUS_SCAN_DATA;
     // Existing non-fresh D1 path, exactly the old contract.
     expect(privateDb()).toBe(currentHandle);
+    const pristine = snapshot(current);
+    for (const explicitGeneration of [generation, null, ""]) {
+      expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: explicitGeneration }))).status).toBe(409);
+      expect((await claim(jobRequest({ ...claimInput(), scan_generation: explicitGeneration }))).status).toBe(409);
+      expect((await callback(signedCallback({ job_id: previousJob, scan_generation: explicitGeneration, error: "wrong mode" }))).status).toBe(409);
+      expect(snapshot(current)).toEqual(pristine);
+    }
     const created = await enqueue(jobRequest({ jobs: [canonicalJob] }));
     expect(created.status).toBe(200);
     const result = await created.json();
