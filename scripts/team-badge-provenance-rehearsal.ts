@@ -100,8 +100,17 @@ function sameIdentity(value: ExactIdentity | null, expected: ExactIdentity): boo
     && value.artifact_sha256 === expected.artifact_sha256);
 }
 
+function sameExtensionId(value: unknown, expected: ExactIdentity): boolean {
+  // Lowercasing a raw Unicode string is not proof of an ASCII extension ID.
+  // Reuse the existing artifact identity parser before comparing ID case.
+  if (typeof value !== "string" || value.trim() !== value || value.length > 256) return false;
+  try {
+    return normalizeArtifactIdentity({ ...expected, extension_id: value }).extension_id.toLowerCase() === expected.extension_id;
+  } catch { return false; }
+}
+
 function sameRelease(value: Row, expected: ExactIdentity): boolean {
-  return typeof value.extension_id === "string" && value.extension_id.toLowerCase() === expected.extension_id
+  return sameExtensionId(value.extension_id, expected)
     && value.version === expected.version && sameDigest(value.artifact_sha256, expected.artifact_sha256);
 }
 
@@ -119,13 +128,13 @@ function coherentOutcome(outcome: unknown, decision: unknown): boolean {
 function noSignatureContradiction(value: unknown, expected: string): boolean {
   if (value === undefined) return true;
   const signature = record(value);
-  if (!signature || (signature.metadata_matches_artifact != null && signature.metadata_matches_artifact !== true)) return false;
+  if (!signature || (signature.metadata_matches_artifact !== undefined && signature.metadata_matches_artifact !== true)) return false;
   if (signature.package_integrity === undefined) return true;
   const integrity = record(signature.package_integrity);
-  return Boolean(integrity && (integrity.matched == null || integrity.matched === true)
-    && (integrity.metadata_mismatch == null || integrity.metadata_mismatch === false)
-    && (integrity.actual == null || sameDigest(integrity.actual, expected))
-    && (integrity.expected == null || sameDigest(integrity.expected, expected)));
+  return Boolean(integrity && (integrity.matched === undefined || integrity.matched === true)
+    && (integrity.metadata_mismatch === undefined || integrity.metadata_mismatch === false)
+    && (integrity.actual === undefined || sameDigest(integrity.actual, expected))
+    && (integrity.expected === undefined || sameDigest(integrity.expected, expected)));
 }
 
 /**
@@ -189,19 +198,20 @@ export function rehearseBadgeProvenance(input: unknown): BadgeProvenanceRehearsa
   const detail = entries.length === 1 ? record(entries[0]) : null;
   const artifact = record(detail?.artifact_identity);
   if (!metadata || metadata.schema_version !== "2.3" || metadata.scanner_build !== job.expected_scanner_build
-    || (typeof metadata.scanner_version === "string" && metadata.scanner_version.includes("hosted-static")) || !detail || !artifact
-    || typeof detail.extension_id !== "string" || detail.extension_id.toLowerCase() !== expected.extension_id
+    || (metadata.scanner_version !== undefined && (typeof metadata.scanner_version !== "string"
+      || metadata.scanner_version.includes("hosted-static"))) || !detail || !artifact
+    || !sameExtensionId(detail.extension_id, expected)
     || detail.version !== expected.version
-    || (detail.artifact_sha256 != null && !sameDigest(detail.artifact_sha256, expected.artifact_sha256))
-    || (detail.source != null && monitoringRegistry(detail.source) !== expected.registry)
-    || (detail.registry != null && monitoringRegistry(detail.registry) !== expected.registry)
-    || (detail.target_platform != null && detail.target_platform !== expected.target_platform)
+    || (detail.artifact_sha256 !== undefined && !sameDigest(detail.artifact_sha256, expected.artifact_sha256))
+    || (detail.source !== undefined && monitoringRegistry(detail.source) !== expected.registry)
+    || (detail.registry !== undefined && monitoringRegistry(detail.registry) !== expected.registry)
+    || (detail.target_platform !== undefined && detail.target_platform !== expected.target_platform)
     || !sameIdentity(identity(artifact, artifact.sha256), expected)) return result("report-identity-mismatch");
 
   const coverage = record(detail.analysis_coverage);
   const inventory = record(detail.artifact_inventory);
-  if (artifact.original_registry_artifact !== true || (artifact.verified != null && artifact.verified !== true)
-    || (artifact.registry_integrity_mismatch != null && artifact.registry_integrity_mismatch !== false)
+  if (artifact.original_registry_artifact !== true || (artifact.verified !== undefined && artifact.verified !== true)
+    || (artifact.registry_integrity_mismatch !== undefined && artifact.registry_integrity_mismatch !== false)
     || (detail.artifact_inventory !== undefined && !inventory)
     || !noSignatureContradiction(artifact.signature, expected.artifact_sha256)
     || !noSignatureContradiction(inventory?.vsix_signature, expected.artifact_sha256)
@@ -210,7 +220,7 @@ export function rehearseBadgeProvenance(input: unknown): BadgeProvenanceRehearsa
     || !positiveInteger(coverage.discovered_files)
     || !baselineEligible({ analysis_status: detail.analysis_status, coverage_percent: coverage.coverage_percent,
       artifact_sha256: expected.artifact_sha256 })
-    || (detail.coverage_percent != null && detail.coverage_percent !== 100)
+    || (detail.coverage_percent !== undefined && detail.coverage_percent !== 100)
     || (typeof detail.decision !== "string" || !["allow", "review", "block"].includes(detail.decision))
     || !coherentOutcome(detail.public_outcome, detail.decision)) return result("report-incomplete-or-contradictory");
 
