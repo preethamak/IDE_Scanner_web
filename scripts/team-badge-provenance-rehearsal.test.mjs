@@ -10,7 +10,7 @@ const BADGE = "00000000-0000-4000-8000-000000000003";
 const ACQUISITION = "00000000-0000-4000-8000-000000000004";
 const CALLBACK = "00000000-0000-4000-8000-000000000005";
 const OTHER = "00000000-0000-4000-8000-000000000006";
-const ID = "example.extension";
+const ID = "example.key-extension";
 const BUILD = "a".repeat(40);
 const HASH = "b".repeat(64);
 const OTHER_HASH = "c".repeat(64);
@@ -80,9 +80,9 @@ describe("inactive exact badge provenance contract", () => {
   it("canonicalizes extension ID case and digest spelling but never release version case", () => {
     const input = fixture();
     input.badge.status = "stale";
-    input.job.extension_id = "Example.Extension";
+    input.job.extension_id = "Example.Key-Extension";
     input.report.artifact_sha256 = HASH.toUpperCase();
-    bundleChange(input, (_, detail, artifact) => { detail.extension_id = "Example.Extension"; artifact.sha256 = HASH.toUpperCase(); });
+    bundleChange(input, (_, detail, artifact) => { detail.extension_id = "Example.Key-Extension"; artifact.sha256 = HASH.toUpperCase(); });
     expect(rehearseBadgeProvenance(input)).toEqual(expected("consistent"));
     input.badge.version = input.badge.version.toUpperCase();
     expect(rehearseBadgeProvenance(input)).toEqual(expected("badge-or-binding-mismatch"));
@@ -161,6 +161,7 @@ describe("inactive exact badge provenance contract", () => {
     ["report linked to another job", x => { x.report.job_id = OTHER; }],
     ["report has other digest", x => { x.report.artifact_sha256 = OTHER_HASH; }],
     ["report has other release", x => { x.report.version = "2.0.0"; }],
+    ["report has Unicode case-fold lookalike", x => { x.report.extension_id = "example.\u212Aey-extension"; }],
     ["report has other extension", x => { x.report.extension_id = "other.extension"; }],
   ])("rejects persisted report row mismatch: %s", (_, change) => {
     const input = fixture(); change(input);
@@ -179,6 +180,7 @@ describe("inactive exact badge provenance contract", () => {
   it.each([
     ["different scanner build", b => { b.metadata.scanner_build = "f".repeat(40); }],
     ["unsupported report schema", b => { b.metadata.schema_version = "1"; }],
+    ["malformed scanner version", b => { b.metadata.scanner_version = null; }],
     ["hosted static report", b => { b.metadata.scanner_version = "hosted-static"; }],
     ["multiple details", (b, d) => { b.extensions.push(d); }],
     ["malformed extra detail", b => { b.extensions.push("garbage"); }],
@@ -187,6 +189,8 @@ describe("inactive exact badge provenance contract", () => {
     ["artifact other provider", (_, d, a) => { a.registry = "openvsx"; }],
     ["detail provider conflict", (_, d) => { d.registry = "openvsx"; }],
     ["detail wrong source", (_, d) => { d.source = "openvsx"; }],
+    ["detail Unicode case-fold lookalike", (_, d) => { d.extension_id = "example.\u212Aey-extension"; }],
+    ["detail explicit null registry", (_, d) => { d.registry = null; }],
     ["detail wrong extension", (_, d) => { d.extension_id = "other.extension"; }],
     ["artifact wrong ID", (_, d, a) => { a.extension_id = "other.extension"; }],
     ["artifact wrong version", (_, d, a) => { a.version = "1.2.3"; }],
@@ -203,6 +207,10 @@ describe("inactive exact badge provenance contract", () => {
   it.each([
     ["missing original artifact attestation", (_, d, a) => { delete a.original_registry_artifact; }],
     ["explicit nonoriginal artifact", (_, d, a) => { a.original_registry_artifact = false; }],
+    ["explicit null verified identity", (_, d, a) => { a.verified = null; }],
+    ["explicit null registry integrity", (_, d, a) => { a.registry_integrity_mismatch = null; }],
+    ["explicit null signature metadata", (_, d, a) => { a.signature.metadata_matches_artifact = null; }],
+    ["explicit null package integrity digest", (_, d, a) => { a.signature.package_integrity.actual = null; }],
     ["unverified identity", (_, d, a) => { a.verified = false; }],
     ["registry integrity mismatch", (_, d, a) => { a.registry_integrity_mismatch = true; }],
     ["malformed explicit signature", (_, d, a) => { a.signature = []; }],
@@ -242,6 +250,7 @@ describe("inactive exact badge provenance contract", () => {
     ["pending original badge", x => { x.badge.status = "pending"; }],
     ["mutable latest badge", x => { x.badge.mode = "latest"; }],
     ["legacy absent digest", x => { x.badge.artifact_sha256 = null; }],
+    ["badge Unicode case-fold lookalike", x => { x.badge.extension_id = "example.\u212Aey-extension"; }],
     ["badge different digest", x => { x.badge.artifact_sha256 = OTHER_HASH; }],
     ["badge different report", x => { x.badge.scan_id = OTHER; }],
     ["badge different job", x => { x.badge.scan_job_id = OTHER; }],
@@ -251,7 +260,7 @@ describe("inactive exact badge provenance contract", () => {
     ["sidecar other platform", x => { x.binding.target_platform = "win32-x64"; }],
     ["sidecar other version", x => { x.binding.version = "2.0.0"; }],
     ["sidecar other hash", x => { x.binding.artifact_sha256 = OTHER_HASH; }],
-    ["noncanonical sidecar ID", x => { x.binding.extension_id = "Example.Extension"; }],
+    ["noncanonical sidecar ID", x => { x.binding.extension_id = "Example.Key-Extension"; }],
     ["noncanonical sidecar hash", x => { x.binding.artifact_sha256 = HASH.toUpperCase(); }],
   ])("rejects legacy badge or sidecar mismatch: %s", (_, change) => {
     const input = fixture(); change(input);
