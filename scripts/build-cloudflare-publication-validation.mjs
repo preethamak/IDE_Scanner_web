@@ -1,16 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { publicationFreshSince } from "./publication-freshness.mjs";
 import { assertAccuracyGate } from "./accuracy-gate.mjs";
 import { MAX_PUBLICATION_REPORTS, validatePublicationManifest } from "./publication-manifest.mjs";
 import { publicCanonicalMismatch, publicationRowMismatch, singleExtensionDetail } from "./publication-canonical.mjs";
 import { publicationRuntimeMismatch } from "./publication-runtime.mjs";
-import { chunkedCloudflareScanIds, mergeChunkedCloudflareReports } from "./cloudflare-report-storage.mjs";
+import { compareCursorTuples, pageReportRows } from "./cloudflare-report-pages.mjs";
+import { configuredReportObjectReader } from "./cloudflare-report-object-reader.mjs";
 
 const args = process.argv.slice(2);
 const scannerBuild = valueAfter("--scanner-build");
 const output = valueAfter("--out");
 const expectedReports = Number(valueAfter("--expected-reports") || 100);
+const freshSince = publicationFreshSince(process.env.PUBLICATION_FRESH_SINCE);
 const accuracyGatePath = valueAfter("--accuracy-gate");
 const scanDatabase = process.env.CLOUDFLARE_SCAN_DATABASE || "abscissa-scan-data";
 if (!/^[0-9a-f]{40}$/.test(scannerBuild) || !output || !accuracyGatePath || !Number.isSafeInteger(expectedReports) || expectedReports < 1 || expectedReports > MAX_PUBLICATION_REPORTS) {
@@ -20,38 +23,43 @@ const accuracyGateBytes = await readFile(accuracyGatePath);
 const accuracyGate = JSON.parse(accuracyGateBytes.toString("utf8"));
 assertAccuracyGate(accuracyGate, { scanner_build: scannerBuild });
 
-const sql = `
+const baseSql = `
   select r.scan_id,r.extension_id,r.version,r.artifact_sha256,r.created_at,r.report_json
   from app_scan_reports r
   join app_scan_jobs j on j.id = r.job_id
-  where lower(coalesce(j.expected_scanner_build,''))='${scannerBuild}'
+  where ${freshSince ? 'j.expected_scanner_build' : "lower(coalesce(j.expected_scanner_build,''))"}='${scannerBuild}'
     and j.scan_purpose in ('public_intelligence','benchmark')
-  order by r.created_at desc
+    ${freshSince ? `and r.created_at>=${sqlString(freshSince)}
+      and exists (
+        select 1 from app_scan_publication_releases a
+        join app_scan_publication_release_reports m on m.release_id=a.id
+        where a.active=1 and m.extension_id=j.extension_id and m.version=j.version
+      )` : ""}
 `;
-const payload = JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", scanDatabase, "--remote", "--command", sql, "--json"], {
-  encoding: "utf8",
-  maxBuffer: 128 * 1024 * 1024,
-}));
-const inlineRows = Array.isArray(payload?.[0]?.results) ? payload[0].results : [];
-const chunkRows = [];
-for (const scanIds of batches(chunkedCloudflareScanIds(inlineRows), 100)) {
-  const chunkSql = `
-    select scan_id,chunk_index,content
-    from app_scan_report_chunks
-    where scan_id in (${scanIds.map(sqlString).join(",")})
-    order by scan_id,chunk_index
-  `;
-  const chunkPayload = JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", scanDatabase, "--remote", "--command", chunkSql, "--json"], {
+function queryRows(sql) {
+  const result = JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", scanDatabase, "--remote", "--command", sql, "--json"], {
     encoding: "utf8",
     maxBuffer: 128 * 1024 * 1024,
   }));
-  if (Array.isArray(chunkPayload?.[0]?.results)) chunkRows.push(...chunkPayload[0].results);
+  return Array.isArray(result?.[0]?.results) ? result[0].results : [];
 }
-const rows = mergeChunkedCloudflareReports(inlineRows, chunkRows);
+const rows = pageReportRows(
+  (cursor, limit) => queryRows(`${baseSql}
+    ${cursor ? `and (r.created_at,r.scan_id)<(${sqlString(cursor.created_at)},${sqlString(cursor.scan_id)})` : ""}
+    order by r.created_at desc,r.scan_id desc limit ${limit}`),
+  row => ({ created_at: row.created_at, scan_id: row.scan_id }),
+  scanIds => queryRows(`
+    select scan_id,chunk_index,content
+    from app_scan_report_chunks
+    where scan_id in (${scanIds.map(sqlString).join(",")})
+    order by scan_id,chunk_index`),
+  configuredReportObjectReader(),
+  (left, right) => -compareCursorTuples([left.created_at, left.scan_id], [right.created_at, right.scan_id]),
+);
 const selected = new Map();
 const failures = [];
 const quarantined = [];
-for (const row of rows) {
+for await (const row of rows) {
   let bundle;
   try {
     bundle = JSON.parse(String(row.report_json || ""));
@@ -156,6 +164,7 @@ assertAccuracyGate(accuracyGate, {
 const accuracyGateSha256 = createHash("sha256").update(accuracyGateBytes).digest("hex");
 const validation = {
   scanner_build: scannerBuild,
+  ...(freshSince ? { fresh_since: freshSince } : {}),
   policy_version: first.policy_version,
   ruleset_version: first.ruleset_version,
   score_schema_version: first.score_schema_version,
@@ -187,11 +196,6 @@ function valueAfter(flag) {
   return index >= 0 ? args[index + 1] : "";
 }
 
-function batches(values, size) {
-  const result = [];
-  for (let index = 0; index < values.length; index += size) result.push(values.slice(index, index + size));
-  return result;
-}
 
 function sqlString(value) {
   return `'${String(value).replaceAll("'", "''")}'`;

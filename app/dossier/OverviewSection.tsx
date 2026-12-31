@@ -1,48 +1,148 @@
-import { ChevronRight } from "lucide-react";
-import DecisionSummary from "@/app/dossier/DecisionSummary";
-import DossierSectionHead from "@/app/dossier/DossierSectionHead";
-import ReportIdentityPanel from "@/app/dossier/ReportIdentityPanel";
-import ScoreStat from "@/app/dossier/ScoreStat";
-import SeverityGauge from "@/app/SeverityGauge";
+import { useEffect, useId, useRef, useState } from "react";
+import { ArrowRight } from "lucide-react";
 import { coveragePresentation } from "@/lib/classificationContract";
-import { decisionExplanation, decisionHeadline, decisionLabel, evidenceSectionLabel, outcomeGroupSummary } from "@/lib/dossierPresentation";
+import { reportScore } from "@/lib/reportScores";
+import { reportVerdict, type ReportVerdict } from "@/lib/reportVerdict";
 import type { ReportScan } from "@/lib/reportContract";
 import type { CapabilityRecord } from "@/app/dossier/CapabilitiesSection";
-import type { EvidenceGroupData } from "@/app/dossier/AlertsSection";
+import { EvidenceGroup, type EvidenceGroupData } from "@/app/dossier/AlertsSection";
+import OverviewFinding from "./OverviewFinding";
+import polish from "./overviewPolish.module.css";
+import styles from "./reportShell.module.css";
 
-export default function OverviewSection({ decision, scan, actionableGroups, noteGroups, capabilities, onOpenAlerts }: { decision: string; scan: ReportScan; actionableGroups: EvidenceGroupData[]; noteGroups: EvidenceGroupData[]; capabilities: Record<string, CapabilityRecord>; onOpenAlerts: () => void }) {
-  const malware = Number(scan.malware_score || 0);
-  const risk = Number(scan.risk_score || 0);
-  const legacyScore = String(scan.score_schema_version || "1") === "1";
+type Props = {
+  inspectRequest?: number;
+  onInspect?: (index: number) => void;
+  decision: string;
+  verdict?: ReportVerdict;
+  scan: ReportScan;
+  actionableGroups: EvidenceGroupData[];
+  noteGroups: EvidenceGroupData[];
+  capabilities: Record<string, CapabilityRecord>;
+  onOpenAlerts: () => void;
+  onOpenCapabilities: () => void;
+};
+
+export default function OverviewSection({
+  inspectRequest = 0,
+  onInspect,
+  decision: fallbackDecision,
+  verdict,
+  scan,
+  actionableGroups,
+  noteGroups,
+  capabilities,
+  onOpenAlerts,
+  onOpenCapabilities,
+}: Props) {
+  const entries = Object.entries(capabilities);
   const coverage = coveragePresentation(scan);
-  const canonicalReason = String(scan.decision_reason || decisionExplanation(decision));
-  const gaugeBand = decision === "block" ? "high" : decision === "review" ? "mid" : decision === "allow" ? "low" : "info";
-  return <>
-    <DossierSectionHead eyebrow="Decision context" title={decisionHeadline(decision)} detail={detailFor(decision, canonicalReason)} />
-    <DecisionSummary decision={decision} scan={scan} />
-    <ol className="reportTrace" aria-label="Decision trace">
-      <TraceStep number="1" title="Artifact bound" detail="Extension, version, hash, and scan identity fixed" />
-      <TraceStep number="2" title="Analysis checked" detail={coverage.label} />
-      <TraceStep number="3" title="Evidence grouped" detail={`${actionableGroups.length} actionable · ${noteGroups.length} contextual`} />
-      <TraceStep number="4" title="Policy applied" detail="Exact-release ruleset evaluated" />
-      <TraceStep number="5" title={decisionLabel(decision)} detail="Current decision for this artifact" />
-    </ol>
-    <div className="overviewLede"><div className="overviewGauge"><SeverityGauge value={Math.max(malware, risk)} label={decisionLabel(decision)} band={gaugeBand} caption="Diagnostic risk index for this exact artifact — not a probability of malice." /></div><div className="reportSnapshot reportSnapshotExpanded"><article><span>Outcome</span><strong>{decisionLabel(decision)}</strong><p>Policy result for this exact artifact</p></article><ScoreStat label={coverage.label} value={coverage.percent} detail={coverage.providerDetail} /><ScoreStat label={legacyScore ? "Legacy malware signal" : "Malware signal"} value={malware} detail={legacyScore ? "Static correlation; not confirmed malware" : "Diagnostic index, not probability"} /><article><span>Evidence groups</span><strong>{actionableGroups.length}</strong><p>{noteGroups.length} contextual notes kept separate</p></article><article><span>Capabilities</span><strong>{Object.keys(capabilities).length}</strong><p>Power describes access, not intent</p></article></div></div>
-    <div className="overviewGrid"><article className="whyCard"><span>Why this outcome</span><h3>{outcomeGroupSummary(decision, actionableGroups.length)}</h3><p>{canonicalReason}</p><button type="button" onClick={onOpenAlerts}>Inspect all evidence <ChevronRight /></button></article><ReportIdentityPanel scan={scan} /></div>
-    <section className="evidencePreview"><div><span>{evidenceSectionLabel(decision)}</span><button type="button" onClick={onOpenAlerts}>Open evidence <ChevronRight /></button></div>{actionableGroups.slice(0, 3).map((group) => <article key={group.rule} className="ds-evidence-preview"><span className={`ds-pill ${pillVariant(group.severity)}`}>{displaySeverity(group.severity)}</span><div><strong>{group.summary}</strong><p>{group.count} observed location{group.count === 1 ? "" : "s"} · {actionabilityLabel(group.actionability)}</p></div></article>)}</section>
-  </>;
+  const result = verdict ?? reportVerdict(
+    scan,
+    String(scan.extension_id || ""),
+    String(scan.version || ""),
+    scan.registry,
+    undefined,
+    actionableGroups,
+  );
+  const decision = result.decision || fallbackDecision;
+  const complete = result.complete;
+
+  return <div className={styles.evidenceOverview} id="overview">
+    <div className={styles.decisionGrid}>
+      <section data-report-section="alerts" tabIndex={-1} aria-labelledby="report-findings-heading">
+        <div className={styles.sectionHeading}>
+          <h2 id="report-findings-heading">Why this outcome</h2>
+          {(actionableGroups.length > 0 || noteGroups.length > 0) && (
+            <button type="button" onClick={onOpenAlerts}>View all findings <ArrowRight size={15} /></button>
+          )}
+        </div>
+        {actionableGroups.length ? actionableGroups.slice(0, 3).map((group, index) => (
+          <OverviewFinding
+            key={index === 0 ? `${group.rule}:${inspectRequest}` : group.rule}
+            group={group}
+            index={index}
+            inspect={index === 0 && inspectRequest > 0}
+            onInspect={onInspect}
+          />
+        )) : <div className={styles.noFindings}>
+          <strong>{!complete ? "Analysis is not complete." : "No actionable findings were recorded."}</strong>
+          <p>{!complete
+            ? "An empty findings list does not establish that this release passed review. Check which files and analyzers completed."
+            : decision === "allow"
+              ? "The required checks completed. Review the observed capabilities against the extension’s purpose."
+              : "Check the scan details and policy before installing."}</p>
+        </div>}
+      </section>
+      <section className={styles.scores} aria-label="Security scores">
+        <h2>Security scores</h2>
+        <Score high={80} detail="Priority for reviewing operational risks in the package." label="Operational risk" value={scan.risk_score} />
+        <Score high={90} detail="Strength of signals associated with malicious behavior." label="Malware evidence" value={scan.malware_score} />
+        <p>Higher values need more attention. These are separate indices, not probabilities or guarantees of safety.</p>
+        {!complete && <strong>Incomplete analysis · scores may omit evidence.</strong>}
+      </section>
+    </div>
+
+    <section data-report-section="capabilities" tabIndex={-1} aria-labelledby="report-capabilities-heading">
+      <div className={styles.sectionHeading}>
+        <div><span>Observed access</span><h2 id="report-capabilities-heading">Capabilities in this package</h2></div>
+        <button type="button" onClick={onOpenCapabilities}>Inspect capabilities <ArrowRight size={15} /></button>
+      </div>
+      <p className={styles.sectionDescription}>Capabilities describe access, not malicious intent. Missing observations are not a guarantee of absence.</p>
+      {entries.length ? <dl className={styles.capabilityList}>{entries.slice(0, 6).map(([key, value]) => (
+        <div key={key}>
+          <dt>{String(value.name || value.label || key).replaceAll("_", " ")}</dt>
+          <dd>{Array.isArray(value.evidence) ? `${value.evidence.length} recorded location${value.evidence.length === 1 ? "" : "s"}` : "Declared or detected in this package"}</dd>
+        </div>
+      ))}</dl> : <p className={styles.noCapability}>This scan did not record any capability families. Findings above may still describe behavior. <a href="#coverage">Check scan coverage</a>.</p>}
+    </section>
+
+    {noteGroups.length ? <details className={styles.contextNotes}>
+      <summary>{noteGroups.length} contextual or hardening note{noteGroups.length === 1 ? "" : "s"}</summary>
+      <p>These observations did not independently require review under this scan’s policy.</p>
+      <div className="dossierRows">{noteGroups.slice(0, 3).map(group => <EvidenceGroup key={group.rule} group={group} />)}</div>
+      {noteGroups.length > 3 && <button type="button" onClick={onOpenAlerts}>Read all {noteGroups.length} notes <ArrowRight size={15} /></button>}
+    </details> : null}
+
+    <details className={styles.diagnostics}>
+      <summary>Analysis details</summary>
+      <p>{coverage.providerDetail}. {result.coverageText} executable-file coverage. Policy result: {decision}.</p>
+      <p>Scanner measurements describe this static analysis only. They are not probabilities or guarantees of safety; runtime behavior and future releases are outside this report.</p>
+    </details>
+  </div>;
 }
 
-function TraceStep({ number, title, detail }: { number: string; title: string; detail: string }) {
-  return <li><b>{number}</b><strong>{title}</strong><small>{detail}</small></li>;
-}
+function Score({ label, value, detail, high }: { label: string; value: unknown; detail: string; high: number }) {
+  const score = reportScore(value);
+  // Display bands guide triage only and never determine the verdict.
+  const band = score === null ? "missing" : score >= high ? "high" : score >= 60 ? "mid" : "low";
+  const tooltip = useId();
+  const track = useRef<HTMLDivElement>(null);
+  const [dismissed, setDismissed] = useState(false);
 
-function detailFor(decision: string, reason: string) {
-  if (decision === "allow") return "Required analysis completed without evidence that crosses the active review policy.";
-  if (decision === "block") return "Inspect the evidence that supports this do-not-install policy decision.";
-  return decision === "incomplete" || decision === "failed" ? reason : "Review the grouped evidence, affected locations, and whether each behavior matches the extension’s purpose.";
+  useEffect(() => {
+    const target = track.current;
+    if (!target || score === null || typeof IntersectionObserver === "undefined" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    target.dataset.appearance = "pending";
+    const observer = new IntersectionObserver(items => {
+      if (!items.some(item => item.isIntersecting)) return;
+      target.dataset.appearance = "seen";
+      observer.disconnect();
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [score]);
+
+  return <div ref={track} className={polish.score} data-score-band={band}
+    tabIndex={0} role="group" aria-label={label} aria-describedby={tooltip}
+    onMouseEnter={() => setDismissed(false)} onFocus={() => setDismissed(false)}
+    onKeyDown={event => { if (event.key === "Escape") setDismissed(true); }}>
+    <span>{label}</span>
+    <strong>{score === null ? "Not reported" : `${band} · ${score}/100`}</strong>
+    <div className={polish.track}>{score !== null && <meter aria-label={label} min={0} max={100} value={score} />}</div>
+    <span role="tooltip" id={tooltip} hidden={dismissed}>
+      {detail} Low below 60, mid from 60 to below {high}, high from {high} to 100. These bands describe the score only.
+    </span>
+  </div>;
 }
-function displaySeverity(value: string) { return value === "INFO" ? "INFORMATIONAL" : value; }
-function pillVariant(severity: string) { const rank = severityRank(severity); return rank >= 4 ? "block" : rank === 3 ? "review" : rank === 2 ? "info" : "allow"; }
-function severityRank(value: string) { return ({ CRITICAL: 5, HIGH: 4, MEDIUM: 3, LOW: 2, INFO: 1 } as Record<string, number>)[value] || 0; }
-function actionabilityLabel(value: string) { return value === "block" ? "block evidence" : value === "investigate" ? "investigation evidence" : value === "review" ? "review evidence" : value === "low" ? "low hardening note" : "contextual observation"; }

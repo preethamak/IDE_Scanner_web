@@ -22,7 +22,7 @@ describe("POST /api/gate/bulk scopes", () => {
       body: JSON.stringify({ checks: [{ extension: "not-a-valid-id", version: "1.0.0" }] }),
     }));
 
-    expect(mocks.authenticatedByApiKey).toHaveBeenCalledWith(expect.any(Request), { requiredScopes: ["gate:read"] });
+    expect(mocks.authenticatedByApiKey).toHaveBeenCalledWith(expect.any(Request), "gate:read");
     expect(response.status).toBe(400);
   });
 });

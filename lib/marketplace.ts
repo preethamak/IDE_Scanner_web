@@ -1,5 +1,9 @@
+import { observedFetch } from "@/lib/admin/telemetry";
 import type { MarketplaceSearchResult } from "@/lib/types";
 import { DEFAULT_DEEP_SCAN_SUPPORT_REASON } from "@/lib/deepScanSupport";
+import { isConcreteVersion } from "@/lib/marketplaceVersion";
+
+export { isConcreteVersion } from "@/lib/marketplaceVersion";
 
 const GALLERY_URL = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery?api-version=7.2-preview.1";
 
@@ -13,28 +17,78 @@ type GalleryExtension = {
   statistics?: Array<{ statisticName?: string; value?: number }>;
 };
 
+export type MarketplaceRegistry = NonNullable<MarketplaceSearchResult["registry"]>;
+
 export async function searchMarketplace(query: string, limit = 50): Promise<MarketplaceSearchResult[]> {
-  const exactId = tryNormalizeMarketplaceId(query);
-  if (exactId) {
-    const exact = await resolveExactExtension(exactId);
-    if (exact) return [exact];
-  }
-  // Search both public registries. A result in one catalog must not hide a
-  // valid extension from the other one.
-  const [marketplace, openVsx] = await Promise.allSettled([
-    searchVsMarketplace(query, limit),
-    searchOpenVsx(query, limit),
-  ]);
-  const combined = [
-    ...(marketplace.status === "fulfilled" ? marketplace.value : []),
-    ...(openVsx.status === "fulfilled" ? openVsx.value : []),
-  ];
+  return (await discoverMarketplace(query, limit)).items;
+}
+
+export async function discoverMarketplace(query: string, limit = 50, registry?: MarketplaceRegistry) {
+  const identity = tryNormalizeMarketplaceId(query);
+  const requestedRegistry = registry || marketplaceUrlRegistry(query);
+  const providers: MarketplaceRegistry[] = requestedRegistry ? [requestedRegistry] : ["vs-marketplace", "openvsx"];
+  const providerLimit = Math.min(100, Math.max(50, limit));
+  const compactQuery = compactSearchText(query);
+  const matchesName = (item: MarketplaceSearchResult) =>
+    Boolean(compactQuery) && compactSearchText(item.display_name) === compactQuery;
+  const responses = await Promise.allSettled(providers.map(async (provider) => {
+    if (identity) {
+      const exact = await resolveMarketplaceSource(identity, provider);
+      return exact ? [exact] : [];
+    }
+    const search = provider === "openvsx" ? searchOpenVsx : searchVsMarketplace;
+    const first = await search(query, providerLimit);
+    if (first.some(matchesName)) return first;
+    const variants = await Promise.allSettled(marketplaceSearchVariants(query).slice(0, 5)
+      .map((variant) => search(variant, providerLimit)));
+    return first.concat(variants.flatMap((result) => result.status === "fulfilled" ? result.value : []));
+  }));
+  const unavailable = providers.filter((_, index) => responses[index].status === "rejected");
+  if (unavailable.length === providers.length) throw new Error("No requested marketplace could be reached.");
   const unique = new Map<string, MarketplaceSearchResult>();
-  for (const item of combined) if (!unique.has(item.extension_id.toLowerCase())) unique.set(item.extension_id.toLowerCase(), item);
-  if (marketplace.status === "rejected" && openVsx.status === "rejected") {
-    throw new Error("Neither VS Marketplace nor Open VSX could be reached.");
+  for (const response of responses) {
+    if (response.status !== "fulfilled") continue;
+    for (const item of response.value) {
+      const key = `${item.registry}:${item.extension_id.toLowerCase()}`;
+      if (!unique.has(key)) unique.set(key, item);
+    }
   }
-  return [...unique.values()].sort((left, right) => relevance(right, query) - relevance(left, query)).slice(0, limit);
+  const items = [...unique.values()]
+    .sort((left, right) => Number(matchesName(right)) - Number(matchesName(left)) || relevance(right, query) - relevance(left, query))
+    .slice(0, limit);
+  return { items, unavailable };
+}
+
+export function resolveMarketplaceSource(extensionId: string, registry: MarketplaceRegistry, version?: string) {
+  const normalized = normalizeMarketplaceId(extensionId);
+  return registry === "openvsx" ? resolveOpenVsxExtension(normalized, version) : resolveVsMarketplaceExtension(normalized, version);
+}
+
+function marketplaceSearchVariants(query: string): string[] {
+  const clean = query.trim();
+  const variants = new Set<string>();
+  const add = (value: string) => {
+    const candidate = value.trim();
+    if (candidate && candidate.toLocaleLowerCase() !== clean.toLocaleLowerCase()) variants.add(candidate);
+  };
+  const spacedCamelCase = clean.replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2");
+  add(spacedCamelCase);
+  // Split after camel-case expansion as well as punctuation. For example,
+  // "VyperGuard" must also search "Vyper" so a low-install extension can be
+  // recovered from the Marketplace's token-ranked results.
+  const words = spacedCamelCase.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.length > 1) {
+    add(words.join(""));
+    add(words.join("-"));
+    // Searching individual meaningful terms recovers low-install extensions
+    // when the Marketplace does not rank the full multi-word phrase highly.
+    for (const word of words) if (word.length > 2) add(word);
+  }
+  return [...variants];
+}
+
+function compactSearchText(value: string): string {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
 async function searchVsMarketplace(query: string, limit: number): Promise<MarketplaceSearchResult[]> {
@@ -77,11 +131,17 @@ async function searchOpenVsx(query: string, limit: number): Promise<MarketplaceS
   const response = await registryFetch(`https://open-vsx.org/api/-/search?query=${encodeURIComponent(query)}&size=${Math.min(limit, 100)}`, { cache: "no-store" });
   if (!response.ok) throw new Error(`Open VSX search returned ${response.status}`);
   const data = await response.json() as { extensions?: OpenVsxExtension[] };
-  return (data.extensions || []).map(normalizeOpenVsx);
+  return (data.extensions || []).map(normalizeOpenVsx).filter((item): item is MarketplaceSearchResult => Boolean(item));
 }
 
 export async function resolveMarketplaceExtension(extensionId: string): Promise<MarketplaceSearchResult> {
   const normalized = normalizeMarketplaceId(extensionId);
+  const registry = marketplaceUrlRegistry(extensionId);
+  if (registry) {
+    const item = await resolveMarketplaceSource(normalized, registry);
+    if (!item) throw new Error(`Extension ${normalized} was not found on the requested marketplace.`);
+    return item;
+  }
   const direct = await resolveExactExtension(normalized);
   if (direct) return direct;
   const results = await searchMarketplace(normalized, 25);
@@ -105,22 +165,28 @@ async function resolveExactExtension(extensionId: string): Promise<MarketplaceSe
   try { return await resolveOpenVsxExtension(extensionId); } catch { return null; }
 }
 
-async function resolveVsMarketplaceExtension(extensionId: string): Promise<MarketplaceSearchResult | null> {
+async function resolveVsMarketplaceExtension(extensionId: string, version?: string): Promise<MarketplaceSearchResult | null> {
+  // Historical support depends on that version's own files. IncludeVersions (1)
+  // and IncludeFiles (2) are only needed together for an older release.
   const response = await registryFetch(GALLERY_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json;api-version=7.2-preview.1" },
-    body: JSON.stringify({ filters: [{ criteria: [{ filterType: 7, value: extensionId }], pageNumber: 1, pageSize: 1 }], flags: 914 }),
+    body: JSON.stringify({ filters: [{ criteria: [{ filterType: 7, value: extensionId }], pageNumber: 1, pageSize: 1 }], flags: version ? 3 : 914 }),
     cache: "no-store"
   });
   if (!response.ok) throw new Error(`VS Marketplace lookup returned ${response.status}`);
   const data = await response.json() as { results?: Array<{ extensions?: GalleryExtension[] }> };
-  return normalizeExtension(data.results?.[0]?.extensions?.[0] || {});
+  const raw = data.results?.[0]?.extensions?.[0];
+  if (!raw) return null;
+  const item = normalizeExtension(version ? { ...raw, versions: raw.versions?.filter(entry => entry.version === version) } : raw);
+  return item?.extension_id.toLowerCase() === extensionId.toLowerCase() ? item : null;
 }
 
-export async function listMarketplaceVersions(extensionId: string): Promise<Array<{ extension_id: string; version: string; registry: "vs-marketplace" | "openvsx"; published_at: string; download_url: string; is_latest: boolean; scan_state: "not_scanned" }>> {
+export async function listMarketplaceVersions(extensionId: string, registry?: MarketplaceRegistry): Promise<Array<{ extension_id: string; version: string; registry: "vs-marketplace" | "openvsx"; published_at: string; download_url: string; is_latest: boolean; scan_state: "not_scanned" }>> {
   const normalized = normalizeMarketplaceId(extensionId);
-  const [publisher, name] = normalized.split(".", 2);
-  const marketplace = await registryFetch(GALLERY_URL, {
+  const [publisher, ...nameParts] = normalized.split(".");
+  const name = nameParts.join(".");
+  const marketplace = registry === "openvsx" ? null : await registryFetch(GALLERY_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json;api-version=7.2-preview.1" },
     // The version list is enough for the release timeline. Do not request the
@@ -133,17 +199,28 @@ export async function listMarketplaceVersions(extensionId: string): Promise<Arra
   const raw = marketplace?.results?.[0]?.extensions?.[0];
   const uniqueVersions = [...new Map((raw?.versions || []).filter((item) => item.version).map((item) => [String(item.version), item])).values()];
   const versions = uniqueVersions.map((item, index) => ({ extension_id: normalized, version: String(item.version), registry: "vs-marketplace" as const, published_at: String(item.lastUpdated || ""), download_url: `https://marketplace.visualstudio.com/_apis/public/gallery/publishers/${encodeURIComponent(publisher)}/vsextensions/${encodeURIComponent(name)}/${encodeURIComponent(String(item.version))}/vspackage`, is_latest: index === 0, scan_state: "not_scanned" as const }));
-  if (versions.length) return versions;
+  if (versions.length || registry === "vs-marketplace") return versions;
 
-  const openvsx = await registryFetch(`https://open-vsx.org/api/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}`, { cache: "no-store" }).then(async (response) => response.ok ? response.json() as Promise<OpenVsxExtension & { allVersions?: Record<string, string> }> : null).catch(() => null);
-  if (!openvsx) return [];
-  const all = Object.keys(openvsx.allVersions || {}).filter(isConcreteVersion);
-  const versionValues = all.length ? all : openvsx.version ? [openvsx.version] : [];
-  return versionValues.map((version, index) => ({ extension_id: normalized, version, registry: "openvsx" as const, published_at: version === openvsx.version ? String(openvsx.timestamp || "") : "", download_url: version === openvsx.version ? String(openvsx.files?.download || "") : `https://open-vsx.org/api/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}/${encodeURIComponent(version)}/file/${encodeURIComponent(publisher)}.${encodeURIComponent(name)}-${encodeURIComponent(version)}.vsix`, is_latest: index === 0 || version === openvsx.version, scan_state: "not_scanned" as const }));
+  return (await openVsxProfile(normalized).catch(() => null))?.versions || [];
 }
 
-export function isConcreteVersion(value: string): boolean {
-  return Boolean(value.trim()) && !["latest"].includes(value.trim().toLowerCase());
+export async function openVsxProfile(id: string, timeoutMs = REGISTRY_TIMEOUT_MS) {
+  const extensionId = normalizeMarketplaceId(id);
+  const raw = await fetchOpenVsxMetadata(extensionId, undefined, timeoutMs);
+  const extension = raw && normalizeOpenVsx(raw);
+  if (!extension || extension.extension_id.toLowerCase() !== extensionId.toLowerCase()) return null;
+  const all = Object.keys(raw?.allVersions || {}).filter(isConcreteVersion);
+  const versionValues = [...new Set([extension.version, ...all].filter(isConcreteVersion))];
+  const versions = versionValues.map((version) => ({
+    extension_id: extension.extension_id,
+    version,
+    registry: "openvsx" as const,
+    published_at: version === extension.version ? extension.last_updated : "",
+    download_url: version === extension.version ? extension.download_url || "" : "",
+    is_latest: version === extension.version,
+    scan_state: "not_scanned" as const,
+  }));
+  return { extension, versions };
 }
 
 export function marketplaceVsixUrl(item: MarketplaceSearchResult): string {
@@ -157,17 +234,30 @@ export function deepScanSupportError(item: MarketplaceSearchResult | null | unde
   return item?.scan_support_reason || DEFAULT_DEEP_SCAN_SUPPORT_REASON;
 }
 
-export function normalizeMarketplaceId(value: string): string {
-  const raw = value.trim();
-  const vscodePrefix = "vscode:extension/";
-  if (raw.toLowerCase().startsWith(vscodePrefix)) return raw.slice(vscodePrefix.length).split(/[?#]/, 1)[0];
+export function marketplaceUrlRegistry(value: string): MarketplaceRegistry | undefined {
   try {
-    const url = new URL(raw);
-    const itemName = url.searchParams.get("itemName");
-    if (itemName) return itemName;
-  } catch { /* It is already an extension id. */ }
-  if (!/^[\w-]+\.[\w.-]+$/.test(raw)) throw new Error("Use publisher.extension, a Marketplace URL, or vscode:extension/ URI.");
-  return raw;
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:") return undefined;
+    if (url.hostname === "open-vsx.org") return "openvsx";
+    if (url.hostname === "marketplace.visualstudio.com") return "vs-marketplace";
+  } catch { /* Plain search terms do not select a registry. */ }
+}
+
+export function normalizeMarketplaceId(value: string): string {
+  let id = value.trim();
+  const vscodePrefix = "vscode:extension/";
+  if (id.toLowerCase().startsWith(vscodePrefix)) {
+    id = id.slice(vscodePrefix.length).split(/[?#]/, 1)[0];
+  } else {
+    const registry = marketplaceUrlRegistry(id);
+    if (registry === "vs-marketplace") id = new URL(id).searchParams.get("itemName") || "";
+    if (registry === "openvsx") {
+      const match = new URL(id).pathname.match(/^\/(?:extension|api)\/([\w-]+)\/([\w.-]+)(?:\/|$)/);
+      id = match ? `${match[1]}.${match[2]}` : "";
+    }
+  }
+  if (!/^[\w-]{1,128}\.[\w.-]{1,128}$/.test(id)) throw new Error("Use publisher.extension, a registry URL, or a vscode:extension/ URI.");
+  return id;
 }
 
 function tryNormalizeMarketplaceId(value: string): string | null {
@@ -226,30 +316,53 @@ function normalizeExtension(raw: GalleryExtension): MarketplaceSearchResult | nu
     rating_count: Number(stats.ratingcount || 0),
     icon_url: icon?.source || "",
     registry: "vs-marketplace",
+    readme_url: version.files?.find((item) => item.assetType === "Microsoft.VisualStudio.Services.Content.Details")?.source,
     scan_supported: scanSupported,
     scan_support_reason: undefined,
   };
 }
 
-type OpenVsxExtension = { name?: string; namespace?: string; version?: string; displayName?: string; description?: string; verified?: boolean; downloadCount?: number; averageRating?: number; reviewCount?: number; timestamp?: string; files?: { download?: string; icon?: string } };
+type OpenVsxExtension = { allVersions?: Record<string, string>; name?: string; namespace?: string; version?: string; displayName?: string; description?: string; verified?: boolean; downloadCount?: number; averageRating?: number; reviewCount?: number; timestamp?: string; files?: { download?: string; icon?: string; readme?: string } };
 
-function normalizeOpenVsx(raw: OpenVsxExtension): MarketplaceSearchResult {
-  const publisher = raw.namespace || "unknown";
-  const name = raw.name || "extension";
-  return { extension_id: `${publisher}.${name}`, display_name: raw.displayName || name, publisher, publisher_display_name: publisher, publisher_verified: Boolean(raw.verified), short_description: raw.description || "", version: raw.version || "", last_updated: raw.timestamp || "", install_count: Number(raw.downloadCount || 0), rating_average: Number(raw.averageRating || 0), rating_count: Number(raw.reviewCount || 0), icon_url: raw.files?.icon || "", registry: "openvsx", download_url: raw.files?.download || "", scan_supported: true };
+function normalizeOpenVsx(raw: OpenVsxExtension): MarketplaceSearchResult | null {
+  const { namespace: publisher, name, version } = raw;
+  if (!publisher || !name || !version) return null;
+  return { extension_id: `${publisher}.${name}`, display_name: raw.displayName || name, publisher, publisher_display_name: publisher, publisher_verified: raw.verified === true, short_description: raw.description || "", version, last_updated: raw.timestamp || "", install_count: Number(raw.downloadCount || 0), rating_average: Number(raw.averageRating || 0), rating_count: Number(raw.reviewCount || 0), icon_url: raw.files?.icon || "", registry: "openvsx", readme_url: raw.files?.readme, download_url: raw.files?.download || "", scan_supported: true };
 }
 
-async function resolveOpenVsxExtension(extensionId: string): Promise<MarketplaceSearchResult | null> {
-  const [publisher, name] = extensionId.split(".", 2);
-  const response = await registryFetch(`https://open-vsx.org/api/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}`, { cache: "no-store" });
+async function resolveOpenVsxExtension(extensionId: string, version?: string): Promise<MarketplaceSearchResult | null> {
+  const raw = await fetchOpenVsxMetadata(extensionId, version);
+  const item = raw && normalizeOpenVsx(raw);
+  return item?.extension_id.toLowerCase() === extensionId.toLowerCase() && (!version || item.version === version) ? item : null;
+}
+
+async function fetchOpenVsxMetadata(extensionId: string, version?: string, timeoutMs?: number): Promise<OpenVsxExtension | null> {
+  const [publisher, ...nameParts] = extensionId.split(".");
+  const name = nameParts.join(".");
+  const suffix = version ? `/${encodeURIComponent(version)}` : "";
+  const response = await registryFetch(`https://open-vsx.org/api/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}${suffix}`, { cache: "no-store" }, timeoutMs);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Open VSX lookup returned ${response.status}`);
-  return normalizeOpenVsx(await response.json() as OpenVsxExtension);
+  return response.json();
+}
+
+export async function marketplaceReadmeUrl(extensionId: string, version: string, registry: MarketplaceRegistry) {
+  if (!isConcreteVersion(version)) return null;
+  const identity = normalizeMarketplaceId(extensionId);
+  if (registry === "openvsx") return (await resolveOpenVsxExtension(identity, version))?.readme_url || null;
+  const item = await resolveVsMarketplaceExtension(identity);
+  return item?.version === version ? item.readme_url || null : null;
 }
 
 const REGISTRY_TIMEOUT_MS = 3_500;
 
-async function registryFetch(input: RequestInfo | URL, init: RequestInit): Promise<Response> {
-  const signal = AbortSignal.timeout(REGISTRY_TIMEOUT_MS);
-  return fetch(input, { ...init, signal });
+async function registryFetch(input: RequestInfo | URL, init: RequestInit, timeoutMs = REGISTRY_TIMEOUT_MS): Promise<Response> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const provider = String(input).startsWith("https://open-vsx.org/") ? "openvsx" : "marketplace";
+  try {
+    return await observedFetch(provider, "registry_lookup", input, { ...init, signal });
+  } catch (error) {
+    throw new Error(`The ${provider === "openvsx" ? "Open VSX" : "VS Marketplace"} request failed.`, { cause: error });
+  }
 }
+

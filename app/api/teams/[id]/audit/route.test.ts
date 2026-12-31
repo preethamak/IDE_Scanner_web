@@ -48,6 +48,8 @@ describe("workspace audit route authorization", () => {
     expect(source).toContain('"badge"');
     expect(source).toContain('return mapping[String(value)] || "unknown"');
     expect(source).toContain('.order("id", { ascending: false })');
+    expect(source).toContain("teamAuditEvidenceSummary");
+    expect(source).toContain('"Audit format must be json, csv, or summary."');
   });
 
   it("includes API key use in the administrator audit trail without secret material", () => {

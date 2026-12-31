@@ -1,21 +1,42 @@
+import type { Metadata } from "next";
+import type { ReportNotice } from "@/lib/admin/reportNotices";
+import ReportNoticeBanner from "@/app/ReportNoticeBanner";
 import { notFound } from "next/navigation";
 import PublicSecuritySummary from "@/app/PublicSecuritySummary";
-import { getExtensionProduct, getVersionProduct } from "@/lib/productData";
+import { isIndexablePublicRelease, loadPublicRelease, publicReleasePath } from "@/lib/publicReleaseDiscovery";
 
 // This is a public, exact-release summary. Keep it on ISR so a burst of
 // visitors does not make every request repeat the D1 and registry work.
 export const revalidate = 300;
 
-export default async function VersionPage({ params }: { params: Promise<{ id: string; version: string }> }) {
-  const route = await params;
-  const id = decodeURIComponent(route.id);
-  const version = decodeURIComponent(route.version);
-  const [extensionProduct, versionProduct] = await Promise.all([
-    getExtensionProduct(id),
-    getVersionProduct(id, version),
-  ]);
-  if (!extensionProduct) notFound();
-  const scan = versionProduct?.scan as Record<string, unknown> | null | undefined;
+type Props = { params: Promise<{ id: string; version: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { id, version } = await params;
+  const release = await loadPublicRelease(id, version);
+  if (!release) return { title: "Extension release unavailable", robots: { index: false } };
+  const { extensionProduct: { extension }, scan } = release;
+  const name = extension.display_name || extension.id;
+  const canonical = publicReleasePath(extension.id, version);
+  const indexable = isIndexablePublicRelease(scan);
+  const title = `${name} ${version} security review`;
+  const description = indexable
+    ? `Review permissions, observed capabilities, and the exact package evidence for ${name} ${version} before installing it.`
+    : `Check the release details and analysis status for ${name} ${version} on GuardRails.`;
+  return {
+    title,
+    description,
+    alternates: { canonical },
+    robots: { index: indexable, follow: true },
+    openGraph: { title, description, url: canonical, images: ["/opengraph-image"] },
+  };
+}
+
+export default async function VersionPage({ params }: Props) {
+  const { id, version } = await params;
+  const release = await loadPublicRelease(id, version);
+  if (!release) notFound();
+  const { extensionProduct, scan } = release;
   const scanId = scan?.id ? String(scan.id) : "";
   const fullAnalysisHref = scanId ? `/extensions/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : undefined;
   const versions = scan
@@ -26,5 +47,5 @@ export default async function VersionPage({ params }: { params: Promise<{ id: st
   // Authentication is intentionally resolved by the full-analysis route. A
   // public summary must remain cacheable and must not vary its HTML by a
   // session cookie.
-  return <PublicSecuritySummary extension={extensionProduct.extension} version={version} versions={versions} scan={scan || null} fullAnalysisHref={fullAnalysisHref} signedIn={false}/>;
+  return <>{scanId ? <ReportNoticeBanner scanId={scanId} initial={(scan?.report_notice||null) as ReportNotice|null}/> : null}<PublicSecuritySummary extension={extensionProduct.extension} version={version} versions={versions} scan={scan || null} fullAnalysisHref={fullAnalysisHref} signedIn={false}/></>;
 }

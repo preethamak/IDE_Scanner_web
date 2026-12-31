@@ -1,26 +1,35 @@
 import type { MetadataRoute } from "next";
+import { seoGuides } from "@/lib/seoGuides";
 import { researchArticles } from "@/lib/research";
+import { extensionProfileIds, getDiscoverablePublicReleases } from "@/lib/publicReleaseDiscovery";
 
 const BASE_URL = "https://abscissa.dev";
 
-export default function sitemap(): MetadataRoute.Sitemap {
+// Read the current public inventory at request time on the Worker.
+export const dynamic = "force-dynamic";
+
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const releases = await getDiscoverablePublicReleases().catch(() => []);
   const staticRoutes: Array<[string, number, MetadataRoute.Sitemap[number]["changeFrequency"]]> = [
     ["/", 1, "weekly"],
     ["/pricing", 0.9, "weekly"],
     ["/registry", 0.9, "daily"],
+    ["/detections", 0.7, "weekly"],
     ["/vscode-extension-security", 0.9, "weekly"],
     ["/vsix-audit", 0.8, "monthly"],
     ["/ide", 0.9, "weekly"],
     ["/docs/mcp", 0.8, "monthly"],
     ["/docs/ci-gate", 0.7, "monthly"],
+    ["/llms.txt", 0.6, "monthly"],
+    ["/llms-full.txt", 0.6, "monthly"],
     ["/cli", 0.8, "weekly"],
     ["/analyze", 0.8, "weekly"],
     ["/monitor", 0.7, "weekly"],
-    ["/workspace", 0.7, "weekly"],
     ["/benchmark", 0.7, "monthly"],
     ["/security", 0.7, "monthly"],
     ["/about", 0.6, "monthly"],
     ["/research", 0.7, "weekly"],
+    ["/guides", 0.7, "monthly"],
     ["/solutions/developers", 0.8, "monthly"],
     ["/solutions/engineering-teams", 0.8, "monthly"],
     ["/solutions/security-teams", 0.8, "monthly"],
@@ -38,18 +47,26 @@ export default function sitemap(): MetadataRoute.Sitemap {
     ["/metrics", 0.7, "weekly"],
   ];
 
-  const lastModified = new Date();
-
   return [
     ...staticRoutes.map(([path, priority, changeFrequency]) => ({
       url: `${BASE_URL}${path}`,
-      lastModified,
       changeFrequency,
       priority,
     })),
+    ...extensionProfileIds.map(id => ({
+      url: `${BASE_URL}/extensions/${encodeURIComponent(id)}`,
+    })),
+    ...releases.map(({ path, lastModified }) => ({
+      url: `${BASE_URL}${path}`,
+      ...(lastModified ? { lastModified } : {}),
+    })),
+    ...seoGuides.map(({ slug }) => ({
+      url: `${BASE_URL}/guides/${slug}`,
+      changeFrequency: "monthly" as const,
+      priority: 0.7,
+    })),
     ...researchArticles.map(({ slug }) => ({
       url: `${BASE_URL}/research/${slug}`,
-      lastModified,
       changeFrequency: "yearly" as const,
       priority: 0.5,
     })),

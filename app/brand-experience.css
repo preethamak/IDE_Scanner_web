@@ -1,0 +1,10 @@
+:root {
+  --brand-stage: #0a1423;
+  --brand-panel: #121f30;
+  --brand-stage-line: #3b536b;
+  --brand-stage-text: #f1f6fc;
+  --brand-stage-muted: #bdcddd;
+  --brand-stage-accent: #b9dfff;
+  --brand-stage-amber: #ffc682;
+}
+.comparisonNext { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }

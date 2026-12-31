@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { authenticated } from "@/lib/auth";
 import { privateDb } from "@/lib/cloudflarePrivate";
+import { readStoredReportJson } from "@/lib/cloudflareReportJson";
+import { reportObjectBucket } from "@/lib/cloudflareReportObjectBucket";
 import { getWorkspaceState } from "@/lib/cloudflareWorkspace";
 import { serviceDb } from "@/lib/supabase";
 import { buildExtensionPolicyBundle, type ExtensionPolicyDecisionRow } from "@/lib/extensionPolicy";
@@ -57,18 +59,20 @@ async function cloudflareDecisions(teamId: string): Promise<ExtensionPolicyDecis
       if (scanId) reports.set(scanId, report);
     }
   }
-  return state.decisions.map((decision) => {
+  const decisions: ExtensionPolicyDecisionRow[] = [];
+  for (const decision of state.decisions) {
     const report = reports.get(String(decision.scan_id || "")) || null;
     const extensionId = String(decision.extension_id || "");
     const version = String(decision.version || "");
     const exactReport = report && sameRelease(report, extensionId, version) ? report : null;
-    return {
+    decisions.push({
       ...decision,
       ...(exactReport || {}),
       artifact_identity_match: Boolean(exactReport),
-      ...cloudflareReportFields(exactReport, extensionId, version),
-    } as ExtensionPolicyDecisionRow;
-  });
+      ...(await cloudflareReportFields(exactReport, extensionId, version)),
+    } as ExtensionPolicyDecisionRow);
+  }
+  return decisions;
 }
 
 async function supabaseDecisions(teamId: string): Promise<ExtensionPolicyDecisionRow[]> {
@@ -94,7 +98,7 @@ async function supabaseDecisions(teamId: string): Promise<ExtensionPolicyDecisio
   for (let offset = 0; offset < scanIds.length; offset += 500) {
     const scanResult = await db
       .from("scans")
-      .select("id,extension_id,version,artifact_sha256,scanner_build,policy_version,score_schema_version,analysis_status,coverage_percent,risk_score,malware_score,public_outcome,capabilities,capability_assessment")
+      .select("id,extension_id,version,artifact_sha256,scanner_build,policy_version,score_schema_version,analysis_status,coverage_percent,risk_score,malware_score,public_outcome,capabilities,capability_assessment,artifact_inventory")
       .in("id", scanIds.slice(offset, offset + 500));
     if (scanResult.error) throw scanResult.error;
     for (const row of scanResult.data || []) scans.set(String(row.id), row);
@@ -124,15 +128,17 @@ function sameRelease(row: Record<string, unknown>, extensionId: string, version:
     && String(row.version || "") === version;
 }
 
-function cloudflareReportFields(
+async function cloudflareReportFields(
   row: Record<string, unknown> | null,
   extensionId: string,
   version: string,
-): Record<string, unknown> {
-  if (!row?.report_json) return {};
+): Promise<Record<string, unknown>> {
+  if (!row?.report_json || !row.scan_id) return {};
+  const reportJson = await readStoredReportJson(String(row.scan_id), String(row.report_json), privateDb(), reportObjectBucket());
+  if (!reportJson) return {};
   let bundle: Record<string, unknown>;
   try {
-    const parsed = JSON.parse(String(row.report_json));
+    const parsed = JSON.parse(reportJson);
     bundle = parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : {};
@@ -162,6 +168,7 @@ function cloudflareReportFields(
     public_outcome: String(detail.public_outcome || ""),
     capabilities: detail.capabilities,
     capability_assessment: detail.capability_assessment,
+    relationship_inventory: objectValue(detail.artifact_inventory).extension_relationship_inventory,
   };
 }
 
