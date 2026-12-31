@@ -157,11 +157,12 @@ export function beginRuleCatalogRehearsal(input: {
     || manifestGate.corpus_version !== gateCorpusVersion || manifestGate.scanner_build !== scannerBuild) {
     throw new Error("Manifest is not bound to the supplied accuracy-gate bytes.");
   }
-  if (!Number.isSafeInteger(input.nowMs) || input.nowMs < 1
+  const nowMs = input.nowMs;
+  if (!Number.isSafeInteger(nowMs) || nowMs < 1
     || (input.expectedFreshSince !== null && typeof input.expectedFreshSince !== "string")) {
     throw new Error("Invalid publication cutoff context.");
   }
-  const freshSince: string | null = publicationFreshSince(input.expectedFreshSince, input.nowMs);
+  const freshSince: string | null = publicationFreshSince(input.expectedFreshSince, nowMs);
   if ((manifest.fresh_since === undefined ? null : manifest.fresh_since) !== freshSince) throw new Error("Manifest freshness cutoff mismatch.");
   if (!Array.isArray(manifest.extensions)) throw new Error("Missing manifest membership.");
   const count = checkedMemberCount(manifest.extensions.length);
@@ -216,7 +217,7 @@ export function beginRuleCatalogRehearsal(input: {
           const createdAt = canonicalText(row.created_at, "report creation timestamp");
           const time = Date.parse(createdAt);
           if (!Number.isFinite(time) || new Date(time).toISOString() !== createdAt
-            || time < Date.parse(freshSince) || time > input.nowMs) throw new Error("Report is outside the publication cutoff.");
+            || time < Date.parse(freshSince) || time > nowMs) throw new Error("Report is outside the publication cutoff.");
         }
         const bundle = asRecord(JSON.parse(row.report_json));
         const metadata = asRecord(bundle.metadata);
@@ -312,7 +313,7 @@ export function verifyRuleCatalogRehearsal(bytes: Uint8Array, trustedActiveRelea
     const cutoff = active.manifest_fresh_since;
     // This is the original cutoff, not a current freshness assertion.
     if (cutoff !== null && (typeof cutoff !== "string" || !Number.isFinite(Date.parse(cutoff))
-      || new Date(Date.parse(cutoff)).toISOString() !== cutoff)) return null;
+      || new Date(Date.parse(cutoff)).toISOString() !== cutoff || Date.parse(cutoff) > activatedTime)) return null;
     const binding: Binding = {
       release_id: canonicalText(active.id, "release ID"),
       scanner_build: scannerBuild,
