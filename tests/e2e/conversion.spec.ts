@@ -96,6 +96,48 @@ test("a typed queue capacity failure does not report an accepted guest scan or r
   expect(submitted).toBe(1);
 });
 
+for (const { httpStatus, code, lastStatus, guidance } of [
+  { httpStatus: 507, code: "scan_storage_capacity_exceeded", lastStatus: "queued", guidance: "Refresh after storage is restored." },
+  { httpStatus: 429, code: "daily_read_quota", lastStatus: "running", guidance: "Refresh after the limit resets." },
+  { httpStatus: 429, code: "daily_write_quota", lastStatus: "queued", guidance: "Refresh after the limit resets." },
+] as const) {
+  test(`typed ${code} pauses polls without failing the confirmed ${lastStatus} job`, async ({ page }) => {
+    let progressRequests = 0;
+    let submitted = 0;
+    await page.clock.install();
+    await page.route("**/api/deep-scans/health", (route) => route.fulfill({
+      contentType: "application/json", body: JSON.stringify({ accepting_requests: true, status: "ready" }),
+    }));
+    await page.route("**/api/deep-scans?extension_id=e2e.guest-scan&version=1.0.0", (route) => route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ id: "paused-job", status: lastStatus, guest_trial_available: true, guest_trial_remaining: 4 }),
+    }));
+    await page.route("**/api/deep-scans/paused-job", (route) => {
+      progressRequests++;
+      return route.fulfill({
+        status: httpStatus, contentType: "application/json",
+        body: JSON.stringify({ code, error: "Fixture storage error" }),
+      });
+    });
+    await page.route("**/api/deep-scans", (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      submitted++;
+      return route.abort();
+    });
+    await page.goto("/extensions/e2e.guest-scan");
+    await expect(page.getByRole("button", { name: lastStatus === "queued" ? "Queued" : "Analyzing" })).toBeDisabled();
+    await page.clock.runFor(5500);
+    const paused = page.getByRole("button", { name: `Progress paused (last status: ${lastStatus})` });
+    await expect(paused).toBeDisabled();
+    await expect(page.getByText(/Automatic progress checks are paused; current scan status is unverified/)).toBeVisible();
+    await expect(page.getByText(new RegExp(guidance.replace(".", "\\.")))).toBeVisible();
+    await page.clock.runFor(15000);
+    await expect(paused).toBeDisabled();
+    expect(progressRequests).toBe(1);
+    expect(submitted).toBe(0);
+  });
+}
+
 test("a guest Deep Scan follows the exact release through completion to its report", async ({ page }) => {
   const reportPath = "/extensions/e2e.guest-scan/versions/1.0.0/scans/0975989d-c11f-4830-9bfb-082e732fad1a";
   let submittedPayload: Record<string, unknown> | undefined;
