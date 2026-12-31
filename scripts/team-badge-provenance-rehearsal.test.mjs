@@ -26,7 +26,7 @@ function fixture(registry = "vs-marketplace", target_platform = "linux-x64") {
       sha256: HASH, original_registry_artifact: true, signature: {
         metadata_matches_artifact: true, package_integrity: { matched: true, actual: HASH, expected: HASH },
       } },
-    analysis_status: "complete", decision: "review",
+    analysis_status: "complete", decision: "review", public_outcome: "investigate",
     analysis_coverage: { status: "complete", coverage_percent: 100, executable_file_coverage_percent: 100,
       required_providers_complete: true, discovered_files: 42 },
   };
@@ -44,7 +44,7 @@ function fixture(registry = "vs-marketplace", target_platform = "linux-x64") {
       state: "accepted", scan_id: SCAN, report_payload_sha256: sha(report_json) },
     report: { ...base, scan_id: SCAN, job_id: JOB, report_json },
     badge: { ...base, id: BADGE, scan_id: SCAN, scan_job_id: JOB, mode: "exact_release",
-      status: "ready", public_token: "fixture-only-token", visibility: "private" },
+      status: "ready", revoked_at: null, public_token: "fixture-only-token", visibility: "private" },
     binding: { ...exact, badge_id: BADGE, scan_id: SCAN },
   };
 }
@@ -71,6 +71,11 @@ describe("inactive exact badge provenance contract", () => {
       expect(JSON.stringify(rehearseBadgeProvenance(input))).not.toContain(input.badge.public_token);
     },
   );
+
+  it.each([["allow", "clear"], ["allow", "expected_capability"], ["review", "explained_preventive_chain"], ["review", "investigate"], ["block", "preventive_block"], ["block", "confirmed_threat"]])("accepts a consistent complete %s/%s outcome without certifying trust", (decision, outcome) => {
+    const input = fixture(); bundleChange(input, (_, detail) => { detail.decision = decision; detail.public_outcome = outcome; });
+    expect(rehearseBadgeProvenance(input)).toEqual(expected("consistent"));
+  });
 
   it("canonicalizes extension ID case and digest spelling but never release version case", () => {
     const input = fixture();
@@ -200,6 +205,12 @@ describe("inactive exact badge provenance contract", () => {
     ["explicit nonoriginal artifact", (_, d, a) => { a.original_registry_artifact = false; }],
     ["unverified identity", (_, d, a) => { a.verified = false; }],
     ["registry integrity mismatch", (_, d, a) => { a.registry_integrity_mismatch = true; }],
+    ["malformed explicit signature", (_, d, a) => { a.signature = []; }],
+    ["null signature", (_, d, a) => { a.signature = null; }],
+    ["malformed package integrity", (_, d, a) => { a.signature.package_integrity = ""; }],
+    ["null package integrity", (_, d, a) => { a.signature.package_integrity = null; }],
+    ["malformed inventory", (_, d) => { d.artifact_inventory = "not an object"; }],
+    ["null inventory", (_, d) => { d.artifact_inventory = null; }],
     ["signature metadata conflict", (_, d, a) => { a.signature.metadata_matches_artifact = false; }],
     ["signature package conflict", (_, d, a) => { a.signature.package_integrity.matched = false; }],
     ["conflicting expected package hash", (_, d, a) => { a.signature.package_integrity.expected = OTHER_HASH; }],
@@ -213,6 +224,11 @@ describe("inactive exact badge provenance contract", () => {
     ["incomplete required providers", (_, d) => { d.analysis_coverage.required_providers_complete = false; }],
     ["empty dossier", (_, d) => { d.analysis_coverage.discovered_files = 0; }],
     ["conflicting top-level coverage", (_, d) => { d.coverage_percent = 10; }],
+    ["missing explicit public outcome", (_, d) => { delete d.public_outcome; }],
+    ["malformed public outcome", (_, d) => { d.public_outcome = ["investigate"]; }],
+    ["unknown public outcome", (_, d) => { d.public_outcome = "unknown"; }],
+    ["prototype key outcome", (_, d) => { d.public_outcome = "__proto__"; }],
+    ["outcome contradicts decision", (_, d) => { d.public_outcome = "confirmed_threat"; }],
     ["incomplete public outcome", (_, d) => { d.public_outcome = "incomplete"; }],
   ])("rejects incomplete or contradictory evidence: %s", (_, change) => {
     const input = fixture(); bundleChange(input, change);
@@ -220,6 +236,8 @@ describe("inactive exact badge provenance contract", () => {
   });
 
   it.each([
+    ["revocation timestamp on ready badge", x => { x.badge.revoked_at = NOW; }],
+    ["missing explicit revocation state", x => { delete x.badge.revoked_at; }],
     ["revoked original badge", x => { x.badge.status = "revoked"; }],
     ["pending original badge", x => { x.badge.status = "pending"; }],
     ["mutable latest badge", x => { x.badge.mode = "latest"; }],
