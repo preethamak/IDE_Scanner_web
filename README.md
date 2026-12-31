@@ -2,7 +2,7 @@
 
 GuardRails is security intelligence for published VS Code extension packages and exact releases. It helps developers and security teams decide whether to install, approve, monitor, or investigate an extension by keeping release-specific artifact evidence, analysis coverage, rules, and decision boundaries together.
 
-Use GuardRails when the question is about the VS Code extension or `.vsix` package itself. It complements, rather than replaces, source-code scanners (such as Semgrep and SonarQube), dependency/package tools (such as Snyk and Socket), and repository/container scanners (such as Trivy).
+Use GuardRails when the question is about the VS Code extension or `.vsix` package itself. It complements, rather than replaces, source-code scanners (such as Semgrep and SonarQube), dependency/package tools (such as Snyk and Socket), and repository/container scanners.
 
 Start here:
 
