@@ -103,6 +103,7 @@ test("an older delayed comparison cannot overwrite the newly selected release", 
     await expect(comparison(page)).toContainText("1.0.0 → 3.0.0");
     await expect(comparison(page)).toContainText("250 findings");
     await expect(comparison(page)).toContainText("Historical evidence, not a current approval.");
+    await expect(comparison(page)).toContainText("Recorded differences; evidence may be incomplete.");
     finish.release();
     await settled.wait;
     await expect(comparison(page)).toContainText(extensionB);
@@ -149,4 +150,24 @@ test("malformed or failed refresh is not an empty or successful queue", async ({
   await expect(queue(page).getByText("No recorded release changes.")).toHaveCount(0);
   await expect(queue(page).getByText(extensionA, { exact: true })).toHaveCount(0);
   await expect(comparison(page)).toHaveCount(0);
+});
+
+test("malformed comparison display fields fail closed without crashing the inbox", async ({ page }) => {
+  const invalidDetails = [
+    { ...available(first), changes: [] },
+    { ...available(first), from: { version: first.baseline_version, decision: { nested: "allow" } } },
+    { ...available(first), to: { version: first.target_version, severity: { nested: "HIGH" } } },
+    { ...available(first), changes: { capabilities: { added: [{ nested: "network" }] } } },
+    { event: first, comparison_available: false, comparison_error: { nested: "Unavailable" } },
+  ];
+  let requests = 0;
+  await install(page, async (route, id) => id
+    ? json(route, invalidDetails[requests++])
+    : json(route, { events: [first] }));
+  for (let index = 0; index < invalidDetails.length; index++) {
+    await queue(page).getByRole("button", { name: `View comparison for ${extensionA} 2.0.0` }).click();
+    await expect(queue(page).getByText(/Example.first@2.0.0 could not be verified/)).toBeVisible();
+    await expect(comparison(page)).toHaveCount(0);
+  }
+  expect(requests).toBe(invalidDetails.length);
 });
