@@ -4,7 +4,7 @@ import { serviceDb } from "@/lib/supabase";
 import { claimCloudflareJob, cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { privateDb } from "@/lib/cloudflarePrivate";
-import { freshScanGenerationId, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
+import { freshScanGenerationId, freshScanGenerationRequested, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 import { classifyD1ScanQueueError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 import { SCAN_PURPOSES } from "../../../../../scripts/prepared-report-protocol-v1.mjs";
 
@@ -30,6 +30,11 @@ export async function POST(request: Request) {
   if (githubRunId !== null && (!Number.isSafeInteger(githubRunId) || githubRunId <= 0)) return NextResponse.json({ error: "Invalid GitHub run identity." }, { status: 400 });
   const githubSha = String(payload.github_sha || "").trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(githubSha)) return NextResponse.json({ error: "Invalid GitHub build identity." }, { status: 400 });
+
+  // A generation-aware runner must not accidentally claim/write on an old
+  // endpoint. Legacy callers omit this field; any explicit value is rejected.
+  if (!freshScanGenerationRequested() && Object.hasOwn(payload, "scan_generation"))
+    return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
 
   if (cloudflarePrivateAvailable()) {
     try {
