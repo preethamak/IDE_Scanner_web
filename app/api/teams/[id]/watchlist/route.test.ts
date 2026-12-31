@@ -12,6 +12,7 @@ vi.mock("@/lib/cloudflareScanAccess", () => ({ getCloudflareAccessibleScanIdenti
 vi.mock("@/lib/cloudflareWorkspace", () => ({ getWorkspaceState: mocks.workspace, saveState: mocks.save }));
 vi.mock("@/lib/cloudflareRegistry", () => ({ getCloudflareRegistryProduct: mocks.product, getCloudflareRegistryCatalogExtension: vi.fn() }));
 import { DELETE, GET, POST } from "./route";
+import { prepareWorkspaceWatch, workspaceWatchReceipt } from "@/lib/workspaceWatchSelection";
 
 describe("team watchlist removal", () => {
   beforeEach(() => {
@@ -206,6 +207,37 @@ describe("team watchlist removal", () => {
     expect(await response.json()).toMatchObject({ registry: "openvsx", last_observed_version: "2.0.0", monitoring_state: "baseline_pending" });
     expect(mocks.resolveSource).toHaveBeenCalledWith("GitHub.copilot", "openvsx");
     expect(mocks.resolveMarketplace).not.toHaveBeenCalled();
+  });
+
+  it("keeps a selected Marketplace release pending when the public report belongs to colliding Open VSX", async () => {
+    mocks.authenticated.mockResolvedValue({ user: { id: "analyst" }, provider: "cloudflare" });
+    const collidingProduct = {
+      extension: { id: "GitHub.copilot", registry: "openvsx" },
+      versions: [{ version: "2.0.0", is_latest: true }],
+      scan: {
+        id: "11111111-1111-4111-8111-111111111111", extension_id: "GitHub.copilot", version: "1.2.3",
+        artifact_identity: { registry: "openvsx", extension_id: "GitHub.copilot", version: "1.2.3", sha256: "a".repeat(64), original_registry_artifact: true }, artifact_sha256: "a".repeat(64),
+        coverage_percent: 100, analysis_status: "complete", analysis_coverage: { required_providers_complete: true },
+        report_notice_availability: "available", assessment_current: true,
+      },
+    };
+    mocks.product.mockResolvedValue(collidingProduct);
+    mocks.resolveSource.mockResolvedValue({
+      extension_id: "GitHub.copilot", registry: "vs-marketplace", version: "9.0.0", display_name: "Marketplace Copilot",
+    });
+    const watch = prepareWorkspaceWatch({ extension_id: "GitHub.copilot", version: "1.2.3", registry: "vs-marketplace" }, collidingProduct);
+    expect(watch.payload).toEqual({ extension_id: "GitHub.copilot", version: "1.2.3", registry: "vs-marketplace" });
+    const response = await POST(new Request("http://localhost", { method: "POST", body: JSON.stringify(watch.payload) }), { params: Promise.resolve({ id: "team-1" }) });
+    expect(response.status).toBe(201);
+    const receipt = await response.json();
+    expect(receipt).toMatchObject({
+      registry: "vs-marketplace", requested_baseline_version: "1.2.3",
+      baseline_version: null, baseline_scan_id: null, monitoring_state: "baseline_pending",
+    });
+    expect(workspaceWatchReceipt(receipt, watch)).toBe("pending");
+    expect(mocks.resolveSource).toHaveBeenCalledWith("GitHub.copilot", "vs-marketplace");
+    expect(mocks.resolveMarketplace).not.toHaveBeenCalled();
+    expect(mocks.visible).not.toHaveBeenCalled();
   });
 
   it("never silently rebinds an existing provider-bound watch", async () => {

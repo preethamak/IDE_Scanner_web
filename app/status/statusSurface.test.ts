@@ -7,6 +7,7 @@ describe("public status surface", () => {
     const page = read("./page.tsx");
     expect(page).toContain("getPublicStatus");
     expect(page).toContain("status.services.map");
+    expect(page).toContain("<small>{service.detail}</small>");
     expect(page).toContain("status.incidents.map");
     expect(page).toContain('href="/api/status"');
   });
