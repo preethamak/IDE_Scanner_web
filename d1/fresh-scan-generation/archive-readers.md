@@ -20,7 +20,9 @@ No account, database, bucket, token, flag, scanner release or production workflo
 The existing fresh-generation flag remains off. The code now makes a declared
 fresh writer an explicit provider-selection decision, not a health indicator.
 It cannot downgrade to the registry binding or to Supabase on missing or
-ambiguous metadata. The default non-fresh provider contract remains unchanged.
+ambiguous metadata. The default non-fresh provider and omitted-field wire contract remain unchanged;
+an explicit `scan_generation` field (even null) is rejected when the flag is off,
+so a fresh runner cannot accidentally claim or write to a legacy endpoint.
 An isolated future staging deployment would require all five distinct D1
 handles (current, previous, legacy, registry and agent), exact staging origin
 `https://testui.abscissa.dev`, and a private operator-assigned, canonical UUID
