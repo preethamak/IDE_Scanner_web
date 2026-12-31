@@ -13,18 +13,32 @@ export function notificationRetryAt(attempts: number, now = Date.now()): string 
   return new Date(now + delayMinutes * 60_000).toISOString();
 }
 
+// Restrict the native Worker before LIMIT so authenticated-only rows neither
+// lose retry attempts nor block due webhooks behind them. Older queue rows can
+// store their real provider in payload_json rather than the kind column.
+const directWebhookWhere = ` AND kind IN ('generic_webhook','slack_webhook')
+  AND target LIKE 'https://%'
+  AND CASE WHEN json_valid(payload_json) THEN
+    COALESCE(NULLIF(json_extract(payload_json, '$.provider'), ''), kind)
+      IN ('generic_webhook','slack_webhook')
+    ELSE 0 END`;
+
 /** Deliver due D1-backed workspace notifications from either cron entrypoint. */
 export async function deliverCloudflareNotifications(
   db: PrivateDatabase,
   now = new Date().toISOString(),
   deliveryRequest?: DeliveryRequest,
 ) {
-  // Email and Jira require the authenticated delivery route. Filter before
-  // applying the queue limit so those jobs neither lose attempts nor block webhooks.
+  // Filter before LIMIT and honor provider overrides on legacy queue rows.
+  // Older Slack rows can be identified by their stored destination.
   const workerFilter = deliveryRequest ? "" : `
     AND kind NOT IN ('email_resend','jira_cloud')
     AND (kind IN ('slack_webhook','generic_webhook') OR target LIKE 'https://hooks.slack.com/services/%')
     AND target LIKE 'https://%'
+    AND CASE WHEN json_valid(COALESCE(NULLIF(payload_json, ''), '{}')) THEN
+      COALESCE(NULLIF(json_extract(COALESCE(NULLIF(payload_json, ''), '{}'), '$.provider'), ''), 'generic_webhook')
+        IN ('generic_webhook','slack_webhook')
+    ELSE 0 END
   `;
   const pending = await db
     .prepare(`SELECT id,kind,target,payload_json,attempts FROM app_notification_deliveries WHERE status IN ('pending','failed') AND next_attempt_at<=?${workerFilter} ORDER BY created_at LIMIT 50`)
