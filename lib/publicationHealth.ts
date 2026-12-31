@@ -3,7 +3,7 @@ import { cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { privateDb } from "@/lib/cloudflarePrivate";
 import { getCloudflareRegistrySection } from "@/lib/cloudflareRegistry";
 import { serviceDb } from "@/lib/supabase";
-import { verifiedTerminalSampleCounts } from "@/lib/terminalSampleCounts";
+import { D1_SCAN_JOB_STATUSES, D1_NOTIFICATION_DELIVERY_STATUSES, verifiedTerminalSampleCounts } from "@/lib/terminalSampleCounts";
 
 export type PublicationHealth = {
   healthy: boolean;
@@ -166,8 +166,8 @@ async function getCloudflarePublicationHealth(): Promise<PublicationHealth> {
   const newestScanAt = releaseId
     ? (reports?.newest_scan_at ? String(reports.newest_scan_at) : null)
     : registryFallback?.newest_scan_at || null;
-  const jobRows = verifiedTerminalSampleCounts(jobs);
-  const deliveryRows = verifiedTerminalSampleCounts(deliveries);
+  const jobRows = verifiedTerminalSampleCounts(jobs, D1_SCAN_JOB_STATUSES);
+  const deliveryRows = verifiedTerminalSampleCounts(deliveries, D1_NOTIFICATION_DELIVERY_STATUSES);
   return evaluatePublicationHealth({
     active_release: release ? {
       id: String(release.id),
