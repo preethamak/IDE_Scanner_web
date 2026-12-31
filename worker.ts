@@ -1,3 +1,8 @@
+import { classifyD1ScanQueueError } from "./lib/d1ScanQueueError";
+import { accountProviders, agentRoute } from "./lib/agent/edge";
+import { publishScheduledPosts } from "./lib/admin/publishingWorker";
+import { adminHostRedirect, adminPageRequest, ADMIN_HOST } from "./lib/admin/domains";
+import { evaluateAdminHealth } from "./lib/admin/healthWorker";
 // OpenNext generates this module during `cf:build`; it is intentionally not
 // checked into source control. Keep the wrapper typed below without making
 // the repository-wide TypeScript check depend on a generated build artifact.
@@ -8,6 +13,8 @@ import { reconcileCloudflareBadgeHealth } from "./lib/cloudflareBadgeHealth";
 import { dispatchQueuedCloudflareScan } from "./lib/cloudflareScheduledScan";
 import { deliverCloudflareNotifications } from "./lib/cloudflareNotificationQueue";
 import type { PrivateDatabase } from "./lib/cloudflarePrivate";
+import { cleanupAnalytics } from "./lib/admin/retention";
+import { recoverBatchScans } from "./lib/multiScan/recovery";
 import { isPublicRoutePath, isRscPrefetch } from "./lib/publicRequestPolicy";
 
 type WorkerEnvironment = Record<string, unknown> & {
@@ -113,6 +120,16 @@ const worker = {
     env: WorkerEnvironment,
     ctx: WorkerContext,
   ): Promise<Response> {
+    // Mirror files are only for the internal ASSETS binding.
+    if (new URL(request.url).pathname.startsWith("/_registry/")) return new Response(null, { status: 404 });
+    const adminRedirect = adminHostRedirect(request);
+    if (adminRedirect) return Response.redirect(adminRedirect, 302);
+    if (new URL(request.url).hostname === ADMIN_HOST) return nextWorker.fetch(adminPageRequest(request), env, ctx);
+    const agent = await agentRoute(request, env);
+    if (agent) return agent;
+    if (new URL(request.url).pathname === "/api/auth/session") {
+      return accountProviders(request, env, await nextWorker.fetch(request, env, ctx));
+    }
     if (isRscPrefetch(request)) {
       return new Response(null, {
         status: 204,
@@ -126,6 +143,15 @@ const worker = {
       return nextWorker.fetch(request, env, ctx);
     }
 
+    // A current correction must bypass the independent HTML edge cache.
+    if (new URL(request.url).pathname.startsWith("/extensions/")) {
+      const db = env.ABSCISSA_SCAN_DATA || env.ABSCISSA_REGISTRY;
+      try {
+        const extensionId = decodeURIComponent(new URL(request.url).pathname.split("/")[2]);
+        const notice = db && await db.prepare("SELECT scan_id FROM app_report_notices WHERE extension_id=? COLLATE NOCASE AND state!='resolved' LIMIT 1").bind(extensionId).first();
+        if (!db || notice) return nextWorker.fetch(request, env, ctx);
+      } catch { return nextWorker.fetch(request, env, ctx); }
+    }
     const key = cacheKey(request);
     const cached = await edgeCache.match(key);
     if (cached) return withEdgeCacheHeaders(cached, "HIT");
@@ -147,16 +173,20 @@ const worker = {
     const scanData = env.ABSCISSA_SCAN_DATA || env.ABSCISSA_REGISTRY;
     if (!scanData) return;
     if (controller.cron === "*/5 * * * *") {
+      if (env.MULTI_SCAN_ENABLED === "true") {
+        try {
+          await recoverBatchScans(scanData as unknown as PrivateDatabase, env, new Date(controller.scheduledTime));
+        } catch {
+          console.error("[scheduled-multi-scan] recovery failed");
+        }
+      }
       try {
         await dispatchQueuedCloudflareScan(
           env,
           scanData as unknown as PrivateDatabase,
         );
       } catch (error) {
-        console.error(
-          "[scheduled-deep-scan] dispatch failed",
-          error instanceof Error ? error.message : String(error),
-        );
+        console.error("[scheduled-deep-scan] dispatch failed: " + classifyD1ScanQueueError(error));
       }
       try {
         await deliverCloudflareNotifications(scanData as unknown as PrivateDatabase);
@@ -166,8 +196,12 @@ const worker = {
           error instanceof Error ? error.message : String(error),
         );
       }
+      try { await publishScheduledPosts(scanData as unknown as PrivateDatabase, env); } catch { console.error("[admin-publishing] scheduled operation failed"); }
+      try { await evaluateAdminHealth(scanData as unknown as PrivateDatabase, env); } catch { console.error("[admin-health] evaluation failed"); }
       return;
     }
+    try { await cleanupAnalytics(scanData as unknown as PrivateDatabase); }
+    catch { console.error("[scheduled-analytics] retention cleanup failed"); }
     await reconcileCloudflareBadgeHealth(scanData);
   },
 };

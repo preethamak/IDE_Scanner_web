@@ -1,4 +1,5 @@
 import Link from "next/link";
+import Image from "next/image";
 import {
   ArrowRight,
   BookOpen,
@@ -18,9 +19,9 @@ export const metadata: Metadata = {
 };
 
 const principles = [
-  "Exact artifact before reputation",
-  "Evidence before interpretation",
-  "Limitations beside every conclusion",
+  "We check the published version",
+  "We separate findings from assumptions",
+  "We explain gaps in coverage",
 ] as const;
 
 export default function ResearchPage() {
@@ -34,30 +35,21 @@ export default function ResearchPage() {
           <span className={styles.eyebrow}>
             <FlaskConical /> GuardRails Research
           </span>
-          <h1>
-            Security research for
-            <em> decisions you can defend.</em>
-          </h1>
-          <p>
-            Practical field notes about IDE extension capability, exact-release
-            evidence, and the line between a useful signal and an unsupported
-            conclusion.
-          </p>
+          <h1>VS Code extension <em>case studies.</em></h1>
+          <p>Read how individual releases changed, what the scanner found and which questions needed manual review.</p>
         </div>
         <aside>
           <Quote />
           <p>
-            A polished score never gets to outrun the artifact, coverage, or
-            evidence behind it.
+            A familiar publisher can release an update that adds new network access. Check the change before approving the update.
           </p>
-          <span>GuardRails research standard</span>
+          <span>Review tip</span>
         </aside>
       </section>
 
       <section className={styles.principles} aria-label="Research principles">
-        {principles.map((principle, index) => (
+        {principles.map((principle) => (
           <span key={principle}>
-            <i>{String(index + 1).padStart(2, "0")}</i>
             <CheckCircle2 />
             {principle}
           </span>
@@ -67,9 +59,7 @@ export default function ResearchPage() {
       <section className={styles.feature}>
         <Link href={`/research/${featured.slug}`}>
           <div className={styles.featureArt} aria-hidden="true">
-            <span>CAPABILITY</span>
-            <strong>≠</strong>
-            <span>MALWARE</span>
+            <Image src="/brand/package-evidence.webp" width={690} height={630} alt="" unoptimized />
           </div>
           <div className={styles.featureCopy}>
             <span>
@@ -84,7 +74,7 @@ export default function ResearchPage() {
         </Link>
         <aside>
           <FlaskConical />
-          <small>Validation, not decoration</small>
+          <small>Published benchmark</small>
           <h3>See which results we are willing to publish.</h3>
           <p>
             The frozen benchmark withholds a result when its exact Deep Scan
@@ -108,11 +98,8 @@ export default function ResearchPage() {
           </p>
         </header>
         <div>
-          {articles.map((article, index) => (
+          {articles.map((article) => (
             <Link href={`/research/${article.slug}`} key={article.slug}>
-              <span className={styles.articleNumber}>
-                {String(index + 2).padStart(2, "0")}
-              </span>
               <BookOpen />
               <div>
                 <span>

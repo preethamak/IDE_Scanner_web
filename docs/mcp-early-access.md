@@ -13,7 +13,8 @@ workspace data, or grants access beyond the signed-in user’s memberships.
 | `find_reputable_alternatives` | Find up to five analyzed alternatives when a candidate needs review or is blocked. |
 | `search_vscode_extensions` | Resolve a marketplace query to an exact `publisher.name` identifier. |
 | `get_extension_release` | Retrieve catalog and evidence for an exact published extension release. |
-| `get_extension_release_evidence` | Return a recommendation-ready, exact-release evidence receipt with identity, coverage, decision, declared extension relationships, and scope boundary. |
+| `get_extension_release_evidence` | Read an exact-release evidence receipt with artifact identity, coverage, decision, and related extensions. |
+| `compare_extension_releases` | Compare two exact releases before approving an update, including evidence and artifact changes. |
 | `list_published_extension_scans` / `get_extension_scan_history` | Research published analysis coverage without treating absence as approval. |
 | `get_guardrails_analysis_rules` / `get_guardrails_service_status` | Explain the active rules and confirm public service availability. |
 | `list_guardrails_workspaces` | List workspaces available to the signed-in MCP user. |
@@ -21,7 +22,8 @@ workspace data, or grants access beyond the signed-in user’s memberships.
 | `get_workspace_extension_inventory` | Read observed extension inventory, versions, and monitoring state. |
 | `get_workspace_monitoring` | Read watchlists, release events, alerts, and monitoring status. |
 | `get_workspace_policies` | Read policy rules and monitoring preferences. |
-| `get_workspace_policy_bundle` | Build the current hash-bound, deny-by-default deployment policy from exact release decisions; unresolved approvals remain withheld. |
+| `get_workspace_policy_bundle` | Read the artifact-bound, deny-by-default deployment policy for workspace decisions. |
+| `get_workspace_capability_policy` | Read the deny-by-default capability policy and evaluated enforcement export. |
 | `get_workspace_decision_history` / `get_workspace_audit_history` | Read decision evidence and audit history. |
 
 An `unreviewed` result is unknown, not approval. Every completed-result payload
@@ -40,8 +42,11 @@ dynamic client registration, PKCE S256, authorization-code exchange, and
 refresh-token rotation. Access tokens are short-lived and both access and
 refresh tokens are stored only as hashes in D1.
 
-`MCP_ACCESS_TOKEN` and `MCP_REQUIRE_AUTH` remain a legacy emergency guard for
-the public endpoint. They must not be used to grant workspace access.
+`MCP_ACCESS_TOKEN` and `MCP_REQUIRE_AUTH` can protect the public early-access
+endpoint. They never grant workspace access or the `workspace:read` scope. A
+valid OAuth workspace token remains accepted when a static public token is
+configured, so operators can protect public tools without blocking authorized
+workspace reviews.
 
 ## Connect an assistant
 
@@ -75,24 +80,17 @@ to check `publisher.name` version `1.2.3`; if it is not safe to recommend,
 find reputable alternatives for its category.” The first tool establishes the
 exact-artifact verdict, and the second only searches analyzed releases.
 
-When relationship evidence is present, the exact-release receipt lists
-`extensionPack` and `extensionDependencies` declarations separately from any
-resolved child artifact. A child result is its own evidence boundary; assistants
-must not treat it as automatic approval of the parent or the entire graph.
-
 For an unpinned request, the MCP server returns the latest analyzed release.
 Use the exact `version` parameter for install, CI, or procurement decisions.
+
+For release governance, ask: “Compare `publisher.name` from `1.2.3` to `1.3.0`
+before we approve the update.” GuardRails returns decision, coverage, artifact,
+and rule-evidence changes, and treats an unreviewed side as unknown.
 
 For workspace review, ask: “List my GuardRails workspaces. For the selected
 workspace, summarize monitored release events, unread alerts, extensions that
 need review, the relevant policy, and prior decision rationale. Do not change
 anything.”
-
-For deployment evidence, ask: “For this workspace, retrieve the current
-GuardRails deployment policy bundle. List every unresolved approval and every
-release that needs separate relationship review. Do not approve, deploy, or
-change the policy.” The returned bundle is read-only and hash-bound; it does
-not make an unreviewed child extension eligible because its parent was allowed.
 
 ## Reliability contract
 
@@ -100,7 +98,7 @@ not make an unreviewed child extension eligible because its parent was allowed.
 - Supports `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call`.
 - Advertises MCP protocol `2025-06-18`, explicit input/output schemas, and read-only safety annotations.
 - Request bodies are limited to 64 KiB. Oversized payloads receive HTTP 413.
-- Tool errors remain MCP results with `isError: true` and structured `error.code`, `error.message`, and `error.retryable` fields; unknown methods use standard JSON-RPC errors.
+- Tool errors remain MCP results with `isError: true`; unknown methods use standard JSON-RPC errors.
 - Responses use `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 - OAuth metadata is public and cacheable; OAuth token, authorization, and MCP
   workspace responses are `no-store`.
@@ -112,3 +110,6 @@ Run the focused contract test before deployment:
 ```bash
 npx vitest run lib/mcpOAuth.test.ts app/api/mcp/route.test.ts
 ```
+Connected clients can revoke an access or refresh token through the OAuth
+revocation endpoint. Revocation requests return success for unknown tokens to
+avoid token enumeration; a revoked token no longer authorizes MCP calls.

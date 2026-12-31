@@ -20,7 +20,7 @@ import styles from "./monitor.module.css";
 
 export default function MonitorPage() {
   return (
-    <Suspense fallback={<MonitorLoading />}>
+    <Suspense fallback={<p role="status">Opening release monitoring…</p>}>
       <MonitorPageContent />
     </Suspense>
   );
@@ -59,8 +59,9 @@ function MonitorLoading() {
       <span className={styles.stateIcon}>
         <LoaderCircle className={styles.spin} />
       </span>
-      <strong>Opening release monitoring…</strong>
-      <p>Checking your workspace and monitored extension baselines.</p>
+      <h1>VS Code extension release monitoring</h1>
+      <p>Track new extension releases and review what changed before approving an update.</p>
+      <p role="status">Opening release monitoring…</p>
     </main>
   );
 }
@@ -103,9 +104,8 @@ function MonitorGate({ extension }: { extension: string }) {
             <em>Return only when it changes.</em>
           </h1>
           <p>
-            GuardRails watches the exact extension release your team reviewed.
-            When a new package appears, it creates a new evidence record and
-            shows the permission difference before anyone approves the update.
+            Watch the version your team approved. When an update arrives,
+            compare permissions before you decide whether to allow it.
           </p>
           {extension ? (
             <div className={styles.resume}>

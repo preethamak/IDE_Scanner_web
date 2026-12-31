@@ -2,6 +2,7 @@ const LOCAL_ICON_PREFIXES = ["/", "data:", "blob:"];
 const TRUSTED_ICON_HOSTS = [
   "marketplace.visualstudio.com",
   "open-vsx.org",
+  "openvsx.eclipsecontent.org",
   ".open-vsx.org",
   ".vsassets.io",
 ];
@@ -9,6 +10,7 @@ const TRUSTED_ICON_HOSTS = [
 export function extensionIconCandidates(iconUrl?: string | null): string[] {
   const source = String(iconUrl || "").trim();
   if (!source) return [];
+  if (source.startsWith("//")) return [];
   if (LOCAL_ICON_PREFIXES.some((prefix) => source.startsWith(prefix))) {
     return [source];
   }
@@ -25,7 +27,7 @@ export function extensionIconCandidates(iconUrl?: string | null): string[] {
 }
 
 export function isTrustedExtensionIconUrl(url: URL) {
-  if (url.protocol !== "https:") return false;
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
   const host = url.hostname.toLowerCase();
   return TRUSTED_ICON_HOSTS.some((allowed) =>
     allowed.startsWith(".") ? host.endsWith(allowed) : host === allowed,

@@ -163,3 +163,9 @@ export function parseExtensionDossierData(value: unknown): ExtensionDossierData 
     dependencies: objectArray(input.dependencies, "Report dependencies"),
   };
 }
+
+export function scannedMarketplace(scan: Record<string, unknown>): "vs-marketplace" | "openvsx" | undefined {
+  const identity = scan.artifact_identity as Record<string, unknown> | undefined;
+  const registry = identity?.registry;
+  return registry === "vs-marketplace" || registry === "openvsx" ? registry : undefined;
+}

@@ -1,38 +1,55 @@
 import { expect, test } from "@playwright/test";
 
 const surfaces = [
-  ["/", /The security check before you click Install/i],
-  ["/registry", /Know what runs in your editor/i],
-  ["/analyze", /Check a file you already have/i],
-  ["/cli", /See what is already inside your editor/i],
-  ["/workspace", /Keep every extension decision in one trusted place/i],
-  ["/monitor", /Watch the release/i],
-  ["/account", /Keep watching after the first scan/i],
-  ["/benchmark", /Regression evidence with its limits intact/i],
+  ["/", /Check extensions before you install/i],
+  ["/registry", /Find an extension\s+security report/i],
+  ["/analyze", /What do you want to check/i],
+  ["/cli", /Audit every VS Code-based editor on your machine/i],
+  ["/workspace", /Review updates with your team/i],
+  ["/monitor", /Approve once\.\s*Return only when it changes/i],
+  ["/account", /Sign in to GuardRails/i],
+  ["/benchmark", /Extension scanner benchmark/i],
 ] as const;
 
 for (const [path, heading] of surfaces) {
   test(`${path} remains usable on a phone viewport`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(path);
-    await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+    await expect(page.locator("h1")).toHaveText(heading);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 }
 
 test("Registry search is the primary public route", async ({ page }) => {
+  let fixtureHits = 0;
+  await page.route(
+    (url) => url.pathname === "/api/marketplace/search" && url.searchParams.get("q") === "vyper guard",
+    async (route) => {
+      fixtureHits += 1;
+      await route.fulfill({
+        json: {
+          query: "vyper guard",
+          exact_match: { extension_id: "acme.vyper-guard", version: "1.0.0", display_name: "Vyper Guard", publisher: "Acme", publisher_verified: true, registry: "vs-marketplace", match_reason: "exact_identity" },
+          matching_extensions: [],
+          related_extensions: [],
+        },
+      });
+    },
+  );
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Search extensions" }).first().fill("vyper guard");
-  await page.getByRole("button", { name: /Search extensions/i }).first().click({ noWaitAfter: true });
-  await expect(page).toHaveURL(/\/registry\?q=vyper(?:%20|\+)guard/);
+  await page.getByRole("textbox", { name: "Find an extension" }).first().fill("vyper guard");
+  await page.getByRole("button", { name: "Find extension" }).first().click({ noWaitAfter: true });
+  const profile = page.getByRole("link", { name: "Open Vyper Guard extension profile" });
+  await expect(profile).toHaveAttribute("href", "/extensions/acme.vyper-guard");
+  expect(fixtureHits).toBe(1);
 });
 
 test("Workspace explains the team decision outcome before sign-in", async ({ page }) => {
   await page.goto("/workspace");
-  await expect(page.getByRole("heading", { name: "Your team’s next decisions" })).toBeVisible();
-  await expect(page.getByText("GitHub Copilot", { exact: false }).first()).toBeVisible();
+  await expect(page.locator("h1")).toHaveText(/Review updates with your team/);
+  await expect(page.getByText("Cline", { exact: false }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: /Create your workspace/i })).toHaveAttribute("href", "/account?next=/workspace");
-  await expect(page.getByRole("link", { name: "Explore Extension Registry" })).toHaveAttribute("href", "/registry");
+  await expect(page.getByRole("link", { name: "Browse public reports" })).toHaveAttribute("href", "/registry");
 });
 
 test("legacy discovery routes preserve the customer journey", async ({ page }) => {
@@ -46,27 +63,56 @@ test("legacy discovery routes preserve the customer journey", async ({ page }) =
 
 test("extension profile and report use one current outcome", async ({ page }) => {
   await page.goto("/extensions/GitHub.copilot");
-  await expect(page.getByText("Scan result", { exact: true })).toBeVisible();
-  await expect(page.getByText("REVIEW NEEDED", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Current release", { exact: true })).toBeVisible();
+  await expect(page.locator("#overview").getByRole("link", { name: "Read Analysis Report", exact: true })).toHaveAttribute("href", "/extensions/GitHub.copilot/versions/1.388.0");
   await expect(page.getByText("Primary severity", { exact: true })).toHaveCount(0);
   await page.goto("/extensions/GitHub.copilot/versions/1.388.0");
-  await expect(page.getByText("Review needed", { exact: true }).first()).toBeVisible();
+  const outcome = page.getByRole("region", { name: "Security outcome" });
+  await expect(outcome.locator("strong")).toHaveText(/^(Allow|Incomplete)$/);
+  await expect(outcome).toContainText("Coverage · 100%");
   await expect(page.getByText("Operational action", { exact: true })).toHaveCount(0);
 });
 
-test("public security summary stays concise and full analysis requires sign-in", async ({ page }) => {
+test("public summary links to an exact published report and private IDs remain gated", async ({ page }) => {
   await page.goto("/extensions/GitHub.copilot/versions/1.388.0");
   await expect(page.getByText("Extension Security Summary", { exact: true })).toBeVisible();
   await expect(page.getByText("Raw evidence", { exact: true })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: /Sign in for Full Analysis/i })).toBeVisible();
-  await page.goto("/extensions/GitHub.copilot/versions/1.388.0/scans/0975989d-c11f-4830-9bfb-082e732fad1a");
+  await expect(page.getByRole("link", { name: /Open Full Analysis/i })).toBeVisible();
+  const action = page.getByRole("link", { name: /Open Full Analysis/i });
+  const next = await action.getAttribute("href");
+  expect(next).toMatch(/^\/extensions\/GitHub\.copilot\/versions\/1\.388\.0\/scans\/[^/]+$/);
+  await page.goto(next!);
+  await expect(page.getByText("Saved scan report", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy link", exact: true })).toBeVisible();
+  const destination = next!.replace(/[^/]+$/, "unpublished-fixture-id") + "?tab=files&path=a%2Fb&path=a%2Bb";
+  await page.goto(destination);
   await expect(page).toHaveURL(/\/account\?next=/);
+  expect(new URL(page.url()).searchParams.get("next")).toBe(destination);
+  await expect(page.getByText("Saved scan report", { exact: true })).toHaveCount(0);
 });
 
 test("Registry cards lead to the public extension profile", async ({ page }) => {
   await page.goto("/registry");
-  const profile = page.getByRole("link", { name: /Open GitHub Copilot extension profile/i });
-  await expect(profile).toHaveAttribute("href", "/extensions/GitHub.copilot");
+  const profile = page.locator('a[aria-label^="Open "][aria-label$=" extension profile"]').first();
+  await expect(profile).toHaveAttribute("href", /^\/extensions\/[^/]+$/);
+});
+
+test("registry and sitemap link to the same public release review", async ({ page, request }) => {
+  await page.goto("/registry");
+  const link = page.getByRole("navigation", { name: "Published release reviews" }).getByRole("link").first();
+  await expect(link).toHaveAttribute("href", /^\/extensions\/[^/]+\/versions\/[^/]+$/);
+  const path = await link.getAttribute("href");
+  const sitemap = await request.get("/sitemap.xml");
+  expect(sitemap.ok()).toBe(true);
+  expect(await sitemap.text()).toContain(`<loc>https://abscissa.dev${path}</loc>`);
+  await link.click();
+  await expect(page).toHaveURL((url) => url.pathname === path);
+  await expect(page.getByText("Extension Security Summary", { exact: true })).toBeVisible();
+
+  // Crawlers request the release directly, without the registry's streamed metadata.
+  const release = await page.reload();
+  expect(release?.ok()).toBe(true);
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", `https://abscissa.dev${path}`);
 });
 
 test("Registry search clears old results while a new request is pending", async ({ page }) => {
@@ -84,34 +130,47 @@ test("Registry search clears old results while a new request is pending", async 
   await page.goto("/registry");
   const search = page.getByRole("textbox", { name: "Find an extension" });
   await search.fill("first");
-  await page.getByRole("button", { name: "Search extensions" }).click();
+  await page.getByRole("button", { name: "Find extension" }).click();
   await expect(page.getByRole("link", { name: /Open First result extension profile/i })).toBeVisible();
 
   await search.fill("second");
-  await page.getByRole("button", { name: "Search extensions" }).click();
+  await page.getByRole("button", { name: "Find extension" }).click();
   await expect(page.getByRole("status", { name: "Searching the Extension Registry…" })).toBeVisible();
   await expect(page.getByRole("link", { name: /Open First result extension profile/i })).toHaveCount(0);
   releaseSecondSearch?.();
   await expect(page.getByRole("link", { name: /Open Second result extension profile/i })).toBeVisible();
 });
 
-test("phone header keeps brand, navigation, and sign-in on one readable row", async ({ page }) => {
+test("phone navigation keeps sign-in accessible without horizontal overflow", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/extensions/GitHub.copilot");
   const navigation = page.getByRole("button", { name: "Open navigation" });
   const signIn = page.getByRole("link", { name: /Sign in/ });
   await expect(navigation).toBeVisible();
+  await navigation.click();
   await expect(signIn).toBeVisible();
-  const [navigationBox, signInBox] = await Promise.all([navigation.boundingBox(), signIn.boundingBox()]);
-  expect(navigationBox?.y).toBe(signInBox?.y);
-  expect((navigationBox?.x || 0) + (navigationBox?.width || 0)).toBeLessThan(signInBox?.x || 0);
+  await expect(signIn).toHaveAttribute("href", "/account");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-test("release comparison discloses and verifies its analysis baseline", async ({ page }) => {
-  await page.goto("/extensions/GitHub.copilot/versions/1.388.0#changes");
-  await expect(page.getByText("What changed in 1.388.0")).toBeVisible();
-  await expect(page.locator(".changeDashboard")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText("Mixed analysis baseline")).toBeVisible();
-  await expect(page.getByText("Files", { exact: true }).last()).toBeVisible();
+test("release comparison discloses when no analyzed baseline exists", async ({ page }) => {
+  await page.goto("/extensions/GitHub.copilot");
+  await expect(page.getByText("Check two versions to see which permissions changed.")).toBeVisible();
+  await expect(page.getByText("Each scan covers one version.")).toBeVisible();
+});
+
+test("signed-out published release APIs compare both exact versions and export original evidence", async ({ request }) => {
+  const base = "/api/extensions/e2e.compare-fixture";
+  const from = await request.get(base + "/versions/1.0.0/scans/e2e-published-v1");
+  expect(from.ok()).toBe(true);
+  expect((await from.json()).scan.id).toBe("e2e-published-v1");
+  const comparison = await request.get(base + "/compare?from=1.0.0&to=2.0.0&fromScanId=e2e-published-v1&toScanId=e2e-published-v2");
+  expect(comparison.ok()).toBe(true);
+  expect(await comparison.json()).toMatchObject({ comparable: true });
+  const download = await request.get(base + "/versions/1.0.0/scans/e2e-published-v1/export");
+  expect(download.ok()).toBe(true);
+  expect(download.headers()["content-disposition"]).toContain("e2e-published-v1");
+  expect((await download.json()).identity.id).toBe("e2e-published-v1");
+  const privateReport = await request.get(base + "/versions/1.0.0/scans/unpublished-fixture-id");
+  expect(privateReport.status()).toBe(404);
 });

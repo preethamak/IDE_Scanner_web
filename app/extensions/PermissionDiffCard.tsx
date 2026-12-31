@@ -18,7 +18,7 @@ type VersionRow = {
 type CompareResult = {
   comparable?: boolean;
   reason?: string;
-  attribution?: { evidence_changes?: boolean; note?: string };
+  attribution?: { evidence_changes?: boolean; provenance_known?: boolean; note?: string };
   changes?: {
     capabilities?: { added?: string[]; removed?: string[] };
     outcome?: {
@@ -27,17 +27,25 @@ type CompareResult = {
   };
 };
 
-export default function PermissionDiffCard({
-  extensionId,
-  currentVersion,
-  versions: suppliedVersions,
-  compact = false,
-}: {
+type PermissionDiffProps = {
   extensionId: string;
   currentVersion: string;
+  currentScanId?: string | null;
   versions?: VersionRow[];
   compact?: boolean;
-}) {
+};
+
+export default function PermissionDiffCard(props: PermissionDiffProps) {
+  return <PermissionDiffContent key={`${props.extensionId}:${props.currentVersion}:${props.currentScanId || "latest"}`} {...props} />;
+}
+
+function PermissionDiffContent({
+  extensionId,
+  currentVersion,
+  currentScanId,
+  versions: suppliedVersions,
+  compact = false,
+}: PermissionDiffProps) {
   const [versions, setVersions] = useState<VersionRow[]>(
     suppliedVersions || [],
   );
@@ -56,16 +64,19 @@ export default function PermissionDiffCard({
 
   useEffect(() => {
     if (suppliedVersions?.length) return;
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void fetch(`/api/extensions/${encodeURIComponent(extensionId)}/versions`)
+      void fetch(`/api/extensions/${encodeURIComponent(extensionId)}/versions`, { signal: controller.signal })
         .then(async (response) => {
           const body = await response.json();
+          if (controller.signal.aborted) return;
           if (!response.ok) throw new Error("Versions unavailable");
           setVersions(Array.isArray(body.versions) ? body.versions : []);
+          setState("ready");
         })
-        .catch(() => setState("error"));
+        .catch(() => { if (!controller.signal.aborted) setState("error"); });
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => { window.clearTimeout(timer); controller.abort(); };
   }, [extensionId, suppliedVersions]);
   useEffect(() => {
     if (baseline || !candidates[0]?.version) return;
@@ -82,35 +93,42 @@ export default function PermissionDiffCard({
       return () => window.clearTimeout(timer);
     }
     const controller = new AbortController();
-    void fetch(
-      `/api/extensions/${encodeURIComponent(extensionId)}/compare?from=${encodeURIComponent(baseline)}&to=${encodeURIComponent(currentVersion)}`,
-      { signal: controller.signal },
-    )
-      .then(async (response) => {
-        const body = (await response.json()) as CompareResult;
-        if (!response.ok) throw new Error(body.reason || "Comparison failed");
-        setResult(body);
-        setState("ready");
-      })
-      .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError")
-          return;
-        setState("error");
-      });
-    return () => controller.abort();
-  }, [baseline, currentVersion, extensionId, versions.length]);
+    const timer = window.setTimeout(() => {
+      setState("loading");
+      setResult(null);
+      const query = new URLSearchParams({ from: baseline, to: currentVersion });
+      if (currentScanId) query.set("toScanId", currentScanId);
+      void fetch(
+        `/api/extensions/${encodeURIComponent(extensionId)}/compare?${query}`,
+        { signal: controller.signal },
+      )
+        .then(async (response) => {
+          const body = (await response.json()) as CompareResult;
+          if (controller.signal.aborted) return;
+          if (!response.ok) throw new Error(body.reason || "Comparison failed");
+          setResult(body);
+          setState("ready");
+        })
+        .catch((error) => {
+          if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError"))
+            return;
+          setState("error");
+        });
+    }, 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [baseline, currentVersion, currentScanId, extensionId, versions.length]);
 
   const capabilities = result?.changes?.capabilities;
   const added = summarize(capabilities?.added || []);
   const removed = summarize(capabilities?.removed || []);
   return (
-    <section className={`${styles.diff} ${compact ? styles.compact : ""}`}>
+    <section data-ui-controls className={`${styles.diff} ${compact ? styles.compact : ""}`}>
       <header>
         <div>
           <span>
-            <GitCompareArrows /> Permission Diff
+            <GitCompareArrows /> Version comparison
           </span>
-          <h3>What changed since the reviewed release.</h3>
+          <h3>Permission changes</h3>
         </div>
         {candidates.length ? (
           <label>
@@ -119,6 +137,7 @@ export default function PermissionDiffCard({
               value={baseline}
               onChange={(event) => {
                 setState("loading");
+                setResult(null);
                 setBaseline(event.target.value);
               }}
             >
@@ -132,7 +151,7 @@ export default function PermissionDiffCard({
         ) : null}
       </header>
       {state === "loading" ? (
-        <p className={styles.state}>Comparing exact analyzed releases…</p>
+        <p className={styles.state}>Comparing versions…</p>
       ) : null}
       {state === "error" ? (
         <p className={styles.state}>
@@ -141,7 +160,7 @@ export default function PermissionDiffCard({
       ) : null}
       {state === "ready" && !baseline ? (
         <p className={styles.state}>
-          A Permission Diff appears after two releases complete analysis.
+          Check two versions to see which permissions changed.
         </p>
       ) : null}
       {state === "ready" && result?.comparable === false ? (
@@ -151,6 +170,8 @@ export default function PermissionDiffCard({
         </p>
       ) : null}
       {state === "ready" && result?.comparable ? (
+        <>
+        {!result.attribution?.evidence_changes ? <p className={styles.state}>The scans may use different methods. We can’t confirm which changes came from this update.</p> : null}
         <div className={styles.changeGrid}>
           <article className={added.length ? styles.changed : ""}>
             <span>
@@ -158,26 +179,26 @@ export default function PermissionDiffCard({
             </span>
             <strong>
               {added.length
-                ? `${added.length} access categories added`
-                : "No new access category"}
+                ? `${added.length} additional access categories observed`
+                : "No additional access category observed"}
             </strong>
             <p>
               {added.length
                 ? added.join(" · ")
-                : "The current analysis did not add a normalized access category."}
+                : "The scan found no new types of access."}
             </p>
           </article>
           <article>
-            <span>Reduced authority</span>
+            <span>Previously observed</span>
             <strong>
               {removed.length
-                ? `${removed.length} categories removed`
-                : "No category removed"}
+                ? `${removed.length} categories not observed`
+                : "All categories still observed"}
             </strong>
             <p>
               {removed.length
                 ? removed.join(" · ")
-                : "No previously observed category disappeared."}
+                : "Every category observed in the baseline also appears in the target analysis."}
             </p>
           </article>
           <article>
@@ -188,15 +209,16 @@ export default function PermissionDiffCard({
                   <Check /> Same scanner baseline
                 </>
               ) : (
-                "Mixed scanner baseline"
+                result.attribution?.provenance_known === false ? "Scanner provenance unavailable" : "Mixed scanner baseline"
               )}
             </strong>
             <p>
               {result.attribution?.note ||
-                "Artifact changes remain exact-version bound."}
+                "These results cover the two versions shown."}
             </p>
           </article>
         </div>
+        </>
       ) : null}
     </section>
   );

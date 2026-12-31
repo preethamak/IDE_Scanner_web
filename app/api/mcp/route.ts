@@ -1,7 +1,10 @@
+import { cloudflareExtensionPolicyDecisions } from "@/lib/cloudflareExtensionPolicyDecisions";
+import { buildExtensionPolicyBundle } from "@/lib/extensionPolicy";
+import { recordOperationalEvent } from "@/lib/admin/telemetry";
 import { NextResponse } from "next/server";
 import { rankAlternatives } from "@/lib/alternatives";
 import { isValidGateCheck, lookupGateVerdict } from "@/lib/gateLookup";
-import { getBadgeDecision, getExtensionProduct, getPublicAnalysisHistory, getPublicInventory, getVersionProduct, getVersionScanProduct, listCatalog } from "@/lib/productData";
+import { getBadgeDecision, getPublicVersionSummary, getPublicAnalysisHistory, getPublicInventory, getPublishedVersionScanProduct, listCatalog } from "@/lib/productData";
 import { publicDb } from "@/lib/supabase";
 import { deriveTrustTier } from "@/lib/trustTiers";
 import { validBearerSecret } from "@/lib/internalRunnerAuth";
@@ -13,7 +16,7 @@ import { privateDb } from "@/lib/cloudflarePrivate";
 import { requireTeamRole } from "@/lib/teams";
 import { getWorkspaceState } from "@/lib/cloudflareWorkspace";
 import { graphWithWorkspaceExtensions } from "@/lib/teamCapabilityInventory";
-import { buildExtensionPolicyBundle, type ExtensionPolicyDecisionRow } from "@/lib/extensionPolicy";
+import { buildCapabilityPolicyExport } from "@/lib/capabilityPolicyBundle";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,6 +37,7 @@ const WORKSPACE_TOOLS = new Set([
   "get_workspace_security_posture",
   "get_workspace_monitoring",
   "get_workspace_policies",
+  "get_workspace_capability_policy",
   "get_workspace_policy_bundle",
   "get_workspace_decision_history",
   "get_workspace_audit_history",
@@ -57,6 +61,15 @@ const RESOURCES = [
     name: "GuardRails workspace access",
     description: "The OAuth scope, membership rule, and read-only boundary for workspace intelligence.",
     mimeType: "text/markdown",
+  },
+] as const;
+
+const RESOURCE_TEMPLATES = [
+  {
+    uriTemplate: "guardrails://extensions/{extension}/versions/{version}/evidence",
+    name: "GuardRails exact release evidence",
+    description: "Public, bounded evidence summary for one completed published VS Code extension release. Use only after resolving the exact publisher.name and version.",
+    mimeType: "application/json",
   },
 ] as const;
 
@@ -103,6 +116,7 @@ const PROMPTS = [
     title: "Review workspace extension changes",
     description: "Read the signed-in user's GuardRails workspace monitoring context without changing it.",
   },
+  { name: "review_workspace_capability_policy", title: "Review workspace capability policy", description: "Read an authorized workspace's evaluated capability policy and produce an evidence-bound human review.", arguments: [{ name: "workspace_id", description: "GuardRails workspace ID from list_guardrails_workspaces.", required: true }] },
 ] as const;
 
 type JsonRpcId = string | number | null;
@@ -180,6 +194,13 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { extension: { type: "string", description: "Extension id in publisher.name form." }, version: { type: "string", description: "Exact published extension version to assess." } }, required: ["extension", "version"] },
     outputSchema: { type: "object", required: ["extension", "version", "analysis_state", "artifact", "assessment", "relationship_context", "decision_boundary", "report_url"], properties: { extension: { type: "string" }, version: { type: "string" }, analysis_state: { type: "string", enum: ["analyzed", "unreviewed", "not_found"] }, artifact: { type: "object" }, assessment: { type: ["object", "null"] }, relationship_context: { type: "object" }, decision_boundary: { type: "string" }, report_url: { type: ["string", "null"] } } },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: "compare_extension_releases", title: "Compare two extension releases",
+    description: "Compare published GuardRails evidence for two exact versions before approving an update. Missing analysis remains unknown, never approval.",
+    inputSchema: { type: "object", properties: { extension: { type: "string" }, from_version: { type: "string" }, to_version: { type: "string" } }, required: ["extension", "from_version", "to_version"] },
+    outputSchema: { type: "object", required: ["extension", "from", "to", "changes", "recommendation"], properties: { extension: { type: "string" }, from: { type: "object" }, to: { type: "object" }, changes: { type: "object" }, recommendation: { type: "string" } } },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   },
   {
     name: "list_published_extension_scans",
@@ -262,6 +283,14 @@ const TOOLS = [
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
+    name: "get_workspace_capability_policy",
+    title: "Get workspace capability policy",
+    description: "Read the workspace's deny-by-default developer capability policy, its evaluated enforcement export, and evidence-dependent approval requirements. Requires workspace:read OAuth scope and workspace membership.",
+    inputSchema: { type: "object", properties: { workspace_id: { type: "string", description: "GuardRails workspace ID." } }, required: ["workspace_id"] },
+    outputSchema: { type: "object", required: ["workspace_id", "policy", "export"], properties: { workspace_id: { type: "string" }, policy: { type: "object" }, export: { type: "object" } } },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
     name: "get_workspace_policy_bundle",
     title: "Get workspace deployment policy bundle",
     description: "Build the current GuardRails deny-by-default deployment policy from a workspace's recorded exact-release decisions. Each entry is bound to an artifact SHA-256 and complete analysis; unresolved approvals are deliberately withheld. Requires workspace:read OAuth scope and workspace membership. Read-only: this does not change a decision or deploy a policy.",
@@ -299,7 +328,19 @@ export function OPTIONS() {
 }
 
 export async function POST(request: Request) {
-  const authorization = authorize(request);
+  const start = Date.now(); let status = 500; let operation = "invalid_request";
+  try {
+    const response = await handleMcpRequest(request, value => { operation = value; });
+    status = response.status;
+    return response;
+  } finally {
+    await recordOperationalEvent({ name: "mcp_request", operation, status, duration_ms: Date.now() - start });
+  }
+}
+
+async function handleMcpRequest(request: Request, onMethod: (value: string) => void) {
+  const oauth = await mcpOAuthToken(request).catch(() => null);
+  const authorization = authorize(request, oauth);
   if (authorization) return authorization;
   if (contentLength(request) > MAX_BODY_BYTES) return rpcError(null, -32600, "Invalid request: body exceeds 64 KiB.", 413);
   let message: JsonRpcRequest;
@@ -313,12 +354,15 @@ export async function POST(request: Request) {
   if (!message || typeof message !== "object" || Array.isArray(message)) {
     return rpcError(null, -32600, "Invalid request: batch messages are not supported.");
   }
+  const invalidEnvelope = invalidJsonRpcEnvelope(message);
+  if (invalidEnvelope) return rpcError(null, -32600, invalidEnvelope);
   const id = message.id === undefined ? null : message.id;
   const method = typeof message.method === "string" ? message.method : "";
   const params = (message.params && typeof message.params === "object" ? message.params : {}) as Record<string, unknown>;
   const toolName = method === "tools/call" ? String(params.name || "") : "";
-  const oauth = await mcpOAuthToken(request).catch(() => null);
-  if (WORKSPACE_TOOLS.has(toolName) && (!oauth || !oauth.scopes.includes("workspace:read"))) return oauthRequired();
+  const knownMethods = new Set(["initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list", "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get"]);
+  onMethod(method === "tools/call" ? (TOOLS.some(tool => tool.name === toolName) ? toolName : "unknown_tool") : knownMethods.has(method) ? method : "unknown_method");
+  if (WORKSPACE_TOOLS.has(toolName) && (!oauth?.userId || !oauth.scopes.includes("workspace:read"))) return oauthRequired();
 
   switch (method) {
     case "initialize":
@@ -339,6 +383,8 @@ export async function POST(request: Request) {
       return rpcResult(id, { tools: TOOLS });
     case "resources/list":
       return rpcResult(id, { resources: RESOURCES });
+    case "resources/templates/list":
+      return rpcResult(id, { resourceTemplates: RESOURCE_TEMPLATES });
     case "resources/read":
       return handleResourceRead(id, params);
     case "prompts/list":
@@ -352,11 +398,56 @@ export async function POST(request: Request) {
   }
 }
 
-function handleResourceRead(id: JsonRpcId, params: Record<string, unknown>) {
+function invalidJsonRpcEnvelope(message: JsonRpcRequest): string | null {
+  if (message.jsonrpc !== "2.0") return "Invalid request: jsonrpc must be \"2.0\".";
+  if (typeof message.method !== "string" || !message.method.trim()) return "Invalid request: method must be a non-empty string.";
+  if (message.id !== undefined && message.id !== null && typeof message.id !== "string" && (typeof message.id !== "number" || !Number.isFinite(message.id))) {
+    return "Invalid request: id must be a string, finite number, null, or omitted notification id.";
+  }
+  if (message.params !== undefined && (typeof message.params !== "object" || message.params === null || Array.isArray(message.params))) {
+    return "Invalid request: params must be an object when provided.";
+  }
+  return null;
+}
+
+async function handleResourceRead(id: JsonRpcId, params: Record<string, unknown>) {
   const uri = String(params.uri || "") as keyof typeof RESOURCE_TEXT;
   const text = RESOURCE_TEXT[uri];
-  if (!text) return rpcError(id, -32602, "Unknown GuardRails resource URI.");
-  return rpcResult(id, { contents: [{ uri, mimeType: "text/markdown", text }] });
+  if (text) return rpcResult(id, { contents: [{ uri, mimeType: "text/markdown", text }] });
+
+  const release = parseReleaseEvidenceUri(uri);
+  if (!release) return rpcError(id, -32602, "Unknown GuardRails resource URI.");
+  const product = await getPublishedVersionScanProduct(release.extension, release.version);
+  const scan = product?.scan as Record<string, unknown> | null | undefined;
+  if (!product || !scan || String(scan.analysis_status || "complete") !== "complete") {
+    return rpcError(id, -32602, "No completed public analysis exists for this exact release.");
+  }
+  const payload = publicReleaseEvidenceResource(release.extension, release.version, scan, Array.isArray(product.findings) ? product.findings : []);
+  return rpcResult(id, { contents: [{ uri, mimeType: "application/json", text: JSON.stringify(payload, null, 2) }] });
+}
+
+function parseReleaseEvidenceUri(uri: string): { extension: string; version: string } | null {
+  const match = /^guardrails:\/\/extensions\/([^/]+)\/versions\/([^/]+)\/evidence$/.exec(uri);
+  if (!match) return null;
+  try {
+    const extension = decodeURIComponent(match[1]);
+    const version = decodeURIComponent(match[2]);
+    return EXTENSION_PATTERN.test(extension) && isValidGateCheck({ extension, version }) ? { extension, version } : null;
+  } catch {
+    return null;
+  }
+}
+
+function publicReleaseEvidenceResource(extension: string, version: string, scan: Record<string, unknown>, findings: unknown[]) {
+  const findingRows = Array.isArray(findings) ? findings.filter((finding) => finding && typeof finding === "object" && !Array.isArray(finding)) as Array<Record<string, unknown>> : [];
+  return {
+    schema_version: "guardrails-mcp-release-evidence-v1",
+    identity: Object.fromEntries(["id", "extension_id", "version", "artifact_sha256", "scanned_at", "scanner_build", "ruleset_version"].map((key) => [key, scan[key] ?? null])),
+    outcome: Object.fromEntries(["decision", "severity", "public_outcome", "decision_reason", "evidence_confidence", "coverage_percent", "analysis_status"].map((key) => [key, scan[key] ?? null])),
+    findings: findingRows.slice(0, 100).map((finding) => Object.fromEntries(["rule_id", "category", "severity", "confidence", "summary", "recommendation", "file_refs", "actionability", "evidence_class"].map((key) => [key, finding[key] ?? null]))),
+    report_url: `https://abscissa.dev/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(String(scan.id || ""))}`,
+    boundary: "This resource describes only the exact completed published release. It excludes source previews, raw evidence, and internal analyzer fields. An unreviewed or incomplete release is not returned as approval.",
+  };
 }
 
 function handlePromptGet(id: JsonRpcId, params: Record<string, unknown>) {
@@ -365,6 +456,7 @@ function handlePromptGet(id: JsonRpcId, params: Record<string, unknown>) {
   const extension = String(args.extension || "").trim();
   const version = String(args.version || "").trim();
   const query = String(args.query || "").trim();
+  const workspaceId = String(args.workspace_id || "").trim();
 
   if (name === "review_vscode_extension") {
     if (!EXTENSION_PATTERN.test(extension)) return rpcError(id, -32602, "extension must use publisher.name form.");
@@ -377,6 +469,10 @@ function handlePromptGet(id: JsonRpcId, params: Record<string, unknown>) {
   }
   if (name === "review_workspace_extension_changes") {
     return rpcResult(id, { description: "Review authorized workspace extension monitoring without making changes.", messages: [{ role: "user", content: { type: "text", text: "Use GuardRails to list my available workspaces. For the workspace I select, summarize monitored release events, active alerts, extension inventory that needs review, relevant policies, and recent decisions. Keep the review read-only and distinguish policy context from a release-specific analysis result." } }] });
+  }
+  if (name === "review_workspace_capability_policy") {
+    if (!workspaceId) return rpcError(id, -32602, "workspace_id is required.");
+    return rpcResult(id, { description: "Review an evaluated workspace capability policy without changing it.", messages: [{ role: "user", content: { type: "text", text: `Use GuardRails to read the capability policy for workspace ${workspaceId}. Report the policy version and export hash, deny-by-default posture, subjects that are allowed, denied, or approval-required, and every subject with unknown evidence. Cite the exact grant or evaluation reason for each material conclusion. Do not call the policy approved, install anything, or change the workspace; identify any decision that needs a human owner or admin.` } }] });
   }
   return rpcError(id, -32602, `Unknown prompt: ${name || "(missing)"}`);
 }
@@ -391,6 +487,7 @@ async function handleToolCall(id: JsonRpcId, params: Record<string, unknown>, re
     if (name === "search_vscode_extensions") return rpcResult(id, await searchVsCodeExtensions(args, origin));
     if (name === "get_extension_release") return rpcResult(id, await getExtensionRelease(args, origin));
     if (name === "get_extension_release_evidence") return rpcResult(id, await getExtensionReleaseEvidence(args, origin));
+    if (name === "compare_extension_releases") return rpcResult(id, await compareExtensionReleases(args, origin));
     if (name === "list_published_extension_scans") return rpcResult(id, await listPublishedExtensionScans(args, origin));
     if (name === "get_extension_scan_history") return rpcResult(id, await getExtensionScanHistory(args, origin));
     if (name === "get_guardrails_analysis_rules") return rpcResult(id, await getAnalysisRules());
@@ -401,12 +498,13 @@ async function handleToolCall(id: JsonRpcId, params: Record<string, unknown>, re
     if (name === "get_workspace_security_posture") return rpcResult(id, await getWorkspaceSecurityPosture(args, userId));
     if (name === "get_workspace_monitoring") return rpcResult(id, await getWorkspaceMonitoring(args, userId));
     if (name === "get_workspace_policies") return rpcResult(id, await getWorkspacePolicies(args, userId));
+    if (name === "get_workspace_capability_policy") return rpcResult(id, await getWorkspaceCapabilityPolicy(args, userId));
     if (name === "get_workspace_policy_bundle") return rpcResult(id, await getWorkspacePolicyBundle(args, userId));
     if (name === "get_workspace_decision_history") return rpcResult(id, await getWorkspaceDecisionHistory(args, userId));
     if (name === "get_workspace_audit_history") return rpcResult(id, await getWorkspaceAuditHistory(args, userId));
     return rpcError(id, -32602, `Unknown tool: ${name || "(missing)"}`);
   } catch {
-    return rpcResult(id, toolError("The analysis backend is temporarily unavailable. Try again shortly.", "BACKEND_UNAVAILABLE", true));
+    return rpcResult(id, toolError("The analysis backend is temporarily unavailable. Try again shortly.", "BACKEND_UNAVAILABLE"));
   }
 }
 
@@ -427,7 +525,7 @@ async function checkExtensionRisk(args: Record<string, unknown>, origin: string)
     const check = { extension, version };
     if (!isValidGateCheck(check)) return toolError("Provide a valid version string, e.g. 1.2.3.");
     const db = publicDb();
-    if (!db) return toolError("The analysis backend is unavailable.", "BACKEND_UNAVAILABLE", true);
+    if (!db) return toolError("The analysis backend is unavailable.", "BACKEND_UNAVAILABLE");
     const result = await lookupGateVerdict(db, check, false);
     return toolJson({
       extension,
@@ -534,7 +632,7 @@ async function getExtensionRelease(args: Record<string, unknown>, origin: string
   const extension = String(args.extension || "").trim();
   const version = String(args.version || "").trim();
   if (!EXTENSION_PATTERN.test(extension)) return toolError("Provide extension as publisher.name, e.g. ms-python.python.");
-  const product = version ? await getVersionProduct(extension, version) : await getExtensionProduct(extension);
+  const product = await getPublicVersionSummary(extension, version || undefined);
   if (!product) return toolJson({ extension, version: version || null, analysis_state: "not_found", note: "No matching extension or published release was found." });
   const record = product as Record<string, unknown>;
   const scan = record.scan && typeof record.scan === "object" ? record.scan as Record<string, unknown> : null;
@@ -557,7 +655,7 @@ async function getExtensionReleaseEvidence(args: Record<string, unknown>, origin
   const version = String(args.version || "").trim();
   if (!EXTENSION_PATTERN.test(extension)) return toolError("Provide extension as publisher.name, e.g. ms-python.python.");
   if (!version || !isValidGateCheck({ extension, version })) return toolError("Provide an exact valid version string, e.g. 1.2.3.");
-  const product = await getVersionProduct(extension, version);
+  const product = await getPublishedVersionScanProduct(extension, version);
   if (!product) return toolJson({
     extension,
     version,
@@ -571,7 +669,7 @@ async function getExtensionReleaseEvidence(args: Record<string, unknown>, origin
   const record = product as Record<string, unknown>;
   const scan = record.scan && typeof record.scan === "object" ? record.scan as Record<string, unknown> : null;
   const scanId = scan?.id ? String(scan.id) : null;
-  if (!scan) return toolJson({
+  if (!scanId || scan?.analysis_status !== "complete" || String(scan.extension_id || "").toLowerCase() !== extension.toLowerCase() || scan.version !== version) return toolJson({
     extension,
     version,
     analysis_state: "unreviewed",
@@ -581,10 +679,6 @@ async function getExtensionReleaseEvidence(args: Record<string, unknown>, origin
     decision_boundary: "No completed published GuardRails analysis is available for this exact release. This is not approval, and it does not establish artifact safety.",
     report_url: `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}`,
   });
-  const report = scanId
-    ? await getVersionScanProduct(extension, version, scanId, undefined, { compact: true, includePreviews: false }).catch(() => null)
-    : null;
-  const reportScan = report && typeof report.scan === "object" ? report.scan as Record<string, unknown> : null;
   return toolJson({
     extension,
     version,
@@ -604,8 +698,10 @@ async function getExtensionReleaseEvidence(args: Record<string, unknown>, origin
       evidence_confidence: scan.evidence_confidence || null,
       decision_reason: scan.decision_reason || null,
     },
-    relationship_context: releaseRelationshipContext(reportScan?.artifact_inventory),
-    decision_boundary: "This evidence applies to the returned published release and artifact identity only. It does not approve future releases or replace source-code, dependency, repository, and runtime-specific review.",
+    relationship_context: releaseRelationshipContext(scan.artifact_inventory),
+    decision_boundary: scan.assessment_current === true
+      ? "This evidence applies only to the exact published release and artifact."
+      : "This receipt records historical evidence. The current assessment requires verification.",
     report_url: scanId ? `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}`,
   });
 }
@@ -635,8 +731,28 @@ function releaseRelationshipContext(inventory: unknown) {
   return { status: relationships.length ? "reported" : "not_reported", relationships };
 }
 
+async function compareExtensionReleases(args: Record<string, unknown>, origin: string) {
+  const extension = String(args.extension || "").trim(); const fromVersion = String(args.from_version || "").trim(); const toVersion = String(args.to_version || "").trim();
+  if (!EXTENSION_PATTERN.test(extension)) return toolError("Provide extension as publisher.name, e.g. ms-python.python.");
+  if (!validReleaseVersion(fromVersion) || !validReleaseVersion(toVersion) || fromVersion === toVersion) return toolError("Provide two different non-empty exact release versions.");
+  const [fromProduct, toProduct] = await Promise.all([getPublishedVersionScanProduct(extension, fromVersion), getPublishedVersionScanProduct(extension, toVersion)]);
+  const from = releaseComparisonSide(extension, fromVersion, fromProduct, origin); const to = releaseComparisonSide(extension, toVersion, toProduct, origin);
+  const unknown = from.analysis_state !== "analyzed" || to.analysis_state !== "analyzed";
+  return toolJson({ extension, from: omitFindingIds(from), to: omitFindingIds(to), changes: { decision: from.decision !== to.decision, severity: from.severity !== to.severity, coverage_percent: from.coverage_percent !== to.coverage_percent, artifact_sha256: from.artifact_sha256 !== to.artifact_sha256, added_finding_ids: to.finding_ids.filter((id) => !from.finding_ids.includes(id)), removed_finding_ids: from.finding_ids.filter((id) => !to.finding_ids.includes(id)) }, recommendation: unknown ? "needs human review" : recommendation(to.decision), note: unknown ? "At least one exact release has no completed published analysis. This comparison is not an approval." : "Compare the exact release evidence with your workspace policy and approval history before installing the candidate." });
+}
+
+function validReleaseVersion(value: string) { return value.length > 0 && value.length <= 120 && !/[\r\n]/.test(value); }
+function stringValue(value: unknown) { return typeof value === "string" && value.trim() ? value.trim() : null; }
+function numberValue(value: unknown) { return typeof value === "number" && Number.isFinite(value) ? value : null; }
+function releaseComparisonSide(extension: string, version: string, product: Record<string, unknown> | null, origin: string) {
+  const record = product || {}; const scan = record.scan && typeof record.scan === "object" ? record.scan as Record<string, unknown> : null; const findings = Array.isArray(record.findings) ? record.findings : [];
+  const scanId = stringValue(scan?.id); const artifact = stringValue(scan?.artifact_sha256) || stringValue((scan?.artifact_identity as Record<string, unknown> | undefined)?.sha256);
+  return { version, analysis_state: scan ? "analyzed" : product ? "unreviewed" : "not_found", decision: stringValue(scan?.decision), severity: stringValue(scan?.severity), coverage_percent: numberValue(scan?.coverage_percent), artifact_sha256: artifact, scanner_build: stringValue(scan?.scanner_build), ruleset_version: stringValue(scan?.ruleset_version), report_url: scanId ? `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}/scans/${encodeURIComponent(scanId)}` : `${origin}/extensions/${encodeURIComponent(extension)}/versions/${encodeURIComponent(version)}`, finding_ids: [...new Set(findings.map((finding) => stringValue((finding as Record<string, unknown>).rule_id)).filter((id): id is string => Boolean(id)))].sort() };
+}
+function omitFindingIds(side: ReturnType<typeof releaseComparisonSide>) { const { finding_ids: _findingIds, ...result } = side; return result; }
+
 function compactScan(scan: Record<string, unknown>) {
-  const keys = ["id", "extension_id", "version", "decision", "severity", "public_outcome", "decision_reason", "evidence_confidence", "coverage_percent", "artifact_sha256", "scanned_at", "scanner_build", "ruleset_version", "analysis_status"];
+  const keys = ["id", "extension_id", "version", "decision", "severity", "public_outcome", "decision_reason", "evidence_confidence", "coverage_percent", "artifact_sha256", "scanned_at", "scanner_build", "ruleset_version", "analysis_status", "report_notice", "report_notice_availability", "assessment_current"];
   return Object.fromEntries(keys.filter((key) => scan[key] !== undefined).map((key) => [key, scan[key]]));
 }
 
@@ -753,86 +869,23 @@ async function getWorkspacePolicies(args: Record<string, unknown>, userId: strin
   return toolJson({ workspace_id: workspace.workspaceId, policies: workspace.state.policies, preferences: workspace.state.preferences });
 }
 
+async function getWorkspaceCapabilityPolicy(args: Record<string, unknown>, userId: string | null) {
+  const workspace = await workspaceForMcp(args, userId);
+  if ("error" in workspace) return workspace.error;
+  const policy = workspace.state.capability_policy || { schema: "guardrails.capability-policy.v1" as const, version: 0, grants: [], updated_at: "", updated_by: "" };
+  const graph = graphWithWorkspaceExtensions(workspace.workspaceId, workspace.state.inventory.installations, workspace.state.capability_graph);
+  return toolJson({ workspace_id: workspace.workspaceId, policy, export: buildCapabilityPolicyExport(policy, graph), note: "This read-only export is enforcement evidence. Unknown capability evidence requires approval; it is not an allow." });
+}
+
 async function getWorkspacePolicyBundle(args: Record<string, unknown>, userId: string | null) {
   const workspace = await workspaceForMcp(args, userId);
   if ("error" in workspace) return workspace.error;
-  const decisions = await workspacePolicyDecisions(workspace.state.decisions);
+  const decisions = await cloudflareExtensionPolicyDecisions(workspace.state.decisions);
   return toolJson({
     workspace_id: workspace.workspaceId,
     policy: buildExtensionPolicyBundle(workspace.workspaceId, decisions),
     evidence_boundary: "Only completed, artifact-bound exact releases are deployable. Related extensions, later versions, and unresolved decisions require their own evidence and review.",
   });
-}
-
-async function workspacePolicyDecisions(decisions: Array<Record<string, unknown>>): Promise<ExtensionPolicyDecisionRow[]> {
-  const scanIds = [...new Set(decisions.map((decision) => String(decision.scan_id || "")).filter(Boolean))];
-  const reports = new Map<string, Record<string, unknown>>();
-  for (let index = 0; index < scanIds.length; index += 50) {
-    const chunk = scanIds.slice(index, index + 50);
-    const placeholders = chunk.map(() => "?").join(",");
-    const result = await privateDb().prepare(
-      `SELECT scan_id,extension_id,version,artifact_sha256,report_json FROM app_scan_reports WHERE scan_id IN (${placeholders})`,
-    ).bind(...chunk).all<Record<string, unknown>>();
-    for (const report of result.results || []) {
-      const scanId = String(report.scan_id || "");
-      if (scanId) reports.set(scanId, report);
-    }
-  }
-  return decisions.map((decision) => {
-    const report = reports.get(String(decision.scan_id || "")) || null;
-    const extensionId = String(decision.extension_id || "");
-    const version = String(decision.version || "");
-    const exactReport = report && sameRelease(report, extensionId, version) ? report : null;
-    return {
-      ...decision,
-      ...(exactReport || {}),
-      artifact_identity_match: Boolean(exactReport),
-      ...workspaceReportFields(exactReport, extensionId, version),
-    } as ExtensionPolicyDecisionRow;
-  });
-}
-
-function workspaceReportFields(report: Record<string, unknown> | null, extensionId: string, version: string): Record<string, unknown> {
-  if (!report?.report_json) return {};
-  try {
-    const bundle = JSON.parse(String(report.report_json));
-    if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) return {};
-    const metadata = objectValue((bundle as Record<string, unknown>).metadata);
-    const extensions = (bundle as Record<string, unknown>).extensions;
-    const candidates = Array.isArray(extensions) ? extensions : extensions && typeof extensions === "object" ? Object.values(extensions) : [];
-    const detail = candidates.find((item) => item && typeof item === "object" && !Array.isArray(item) && sameRelease(item as Record<string, unknown>, extensionId, version)) as Record<string, unknown> | undefined;
-    if (!detail) return {};
-    const coverage = objectValue(detail.analysis_coverage);
-    return {
-      scanner_build: String(metadata.scanner_build || detail.scanner_build || "unknown"),
-      policy_version: String(metadata.policy_version || detail.policy_version || "unknown"),
-      score_schema_version: String(detail.score_schema_version || metadata.score_schema_version || "unknown"),
-      analysis_status: String(detail.analysis_status || "unknown"),
-      coverage_percent: numberValue(coverage.coverage_percent),
-      risk_score: numberValue(detail.risk_score),
-      malware_score: numberValue(detail.malware_score),
-      trust_tier: String(detail.trust_tier || ""),
-      public_outcome: String(detail.public_outcome || ""),
-      capabilities: detail.capabilities,
-      capability_assessment: detail.capability_assessment,
-      relationship_inventory: objectValue(detail.artifact_inventory).extension_relationship_inventory,
-    };
-  } catch {
-    return {};
-  }
-}
-
-function sameRelease(row: Record<string, unknown>, extensionId: string, version: string) {
-  return String(row.extension_id || "").toLowerCase() === extensionId.toLowerCase() && String(row.version || "") === version;
-}
-
-function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
-function numberValue(value: unknown): number | null {
-  const parsed = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 async function getWorkspaceDecisionHistory(args: Record<string, unknown>, userId: string | null) {
@@ -855,18 +908,8 @@ function toolJson(payload: Record<string, unknown>) {
   };
 }
 
-type ToolErrorCode = "INVALID_ARGUMENT" | "BACKEND_UNAVAILABLE";
-
-function toolError(
-  text: string,
-  code: ToolErrorCode = "INVALID_ARGUMENT",
-  retryable = false,
-) {
-  return {
-    content: [{ type: "text", text }],
-    structuredContent: { error: { code, message: text, retryable } },
-    isError: true,
-  };
+function toolError(text: string, code: "INVALID_ARGUMENT" | "BACKEND_UNAVAILABLE" = "INVALID_ARGUMENT") {
+  return { content: [{ type: "text", text }], structuredContent: { error: { code, message: text, retryable: code === "BACKEND_UNAVAILABLE" } }, isError: true };
 }
 
 function rpcResult(id: JsonRpcId, result: unknown) {
@@ -883,20 +926,20 @@ function rpcError(id: JsonRpcId, code: number, message: string, status = 200) {
   );
 }
 
-function authorize(request: Request): NextResponse | null {
+function authorize(request: Request, oauth: { userId: string } | null): NextResponse | null {
   const accessToken = runtimeEnv(MCP_ACCESS_TOKEN_ENV).trim();
   const requireAuth = runtimeEnv("MCP_REQUIRE_AUTH").trim().toLowerCase() === "true";
   if (!accessToken && !requireAuth) return null;
   if (!accessToken) {
     return NextResponse.json({ error: "MCP authentication is required but not configured." }, { status: 503, headers: { ...rpcHeaders(), "WWW-Authenticate": 'Bearer realm="guardrails-mcp"' } });
   }
-  if (validBearerSecret(request.headers.get("authorization"), accessToken)) return null;
+  if (validBearerSecret(request.headers.get("authorization"), accessToken) || oauth) return null;
   return NextResponse.json({ error: "Unauthorized MCP request." }, { status: 401, headers: { ...rpcHeaders(), "WWW-Authenticate": 'Bearer realm="guardrails-mcp"' } });
 }
 
 function oauthRequired() {
   return NextResponse.json(
-    { error: "OAuth authorization with workspace:read is required for GuardRails workspace tools." },
+    { error: "OAuth authorization with workspace:read is required for workspace tools." },
     { status: 401, headers: { ...rpcHeaders(), "WWW-Authenticate": 'Bearer resource_metadata="https://abscissa.dev/.well-known/oauth-protected-resource/api/mcp", scope="workspace:read"' } },
   );
 }
@@ -907,5 +950,5 @@ function contentLength(request: Request): number {
 }
 
 function rpcHeaders(): Record<string, string> {
-  return { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8", "MCP-Protocol-Version": PROTOCOL_VERSION, "X-Content-Type-Options": "nosniff" };
+  return { "Cache-Control": "private, no-store", "Content-Type": "application/json; charset=utf-8", "MCP-Protocol-Version": PROTOCOL_VERSION, "X-Content-Type-Options": "nosniff" };
 }

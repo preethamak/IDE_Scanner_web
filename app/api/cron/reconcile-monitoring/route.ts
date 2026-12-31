@@ -11,7 +11,8 @@ export async function POST(request: Request) {
   if (!validBearerSecret(request.headers.get("authorization"), runtimeEnv("NOTIFICATION_CRON_SECRET")))
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
-    const result = await reconcileCloudflareBadgeHealth(privateDb() as unknown as D1Database);
+    const scanDb = privateDb() as unknown as D1Database;
+    const result = await reconcileCloudflareBadgeHealth(scanDb);
     return NextResponse.json({ storage: "cloudflare_d1", ...result });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Monitoring reconciliation failed." }, { status: 500 });

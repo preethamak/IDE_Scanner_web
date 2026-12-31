@@ -21,14 +21,30 @@ describe("listMarketplaceVersions", () => {
     expect(body.flags).toBe(1);
   });
 
+  it("keeps the Open VSX release order and excludes version aliases", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({
+      namespace: "example",
+      name: "tool",
+      version: "1.0.0",
+      allVersions: { latest: "", "pre-release": "", "2.0.0-rc.1": "", "1.0.0": "", "0.9.0": "" },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const releases = await listMarketplaceVersions("Example.tool", "openvsx");
+    expect(releases.map((item) => item.version)).toEqual(["1.0.0", "2.0.0-rc.1", "0.9.0"]);
+    expect(releases.filter((item) => item.is_latest).map((item) => item.version)).toEqual(["1.0.0"]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects registry channel aliases as exact versions", () => {
     expect(isConcreteVersion("latest")).toBe(false);
     expect(isConcreteVersion("2.1.218")).toBe(true);
   });
 
-  it("returns an exact Marketplace identity without waiting for Open VSX", async () => {
+  it("returns both exact marketplace listings and preserves their separate metadata", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
-      expect(String(input)).toContain("marketplace.visualstudio.com");
+      if (String(input).includes("open-vsx.org")) {
+        return Response.json({ namespace: "github", name: "copilot", version: "2.0.0", verified: true });
+      }
       return {
         ok: true,
         json: async () => ({ results: [{ extensions: [{
@@ -38,7 +54,13 @@ describe("listMarketplaceVersions", () => {
     });
     vi.stubGlobal("fetch", fetch);
 
-    await expect(searchMarketplace("GitHub.copilot")).resolves.toMatchObject([{ extension_id: "GitHub.copilot" }]);
+    await expect(searchMarketplace("GitHub.copilot")).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ registry: "vs-marketplace", version: "1.0.0" }),
+      expect.objectContaining({ registry: "openvsx", version: "2.0.0" }),
+    ]));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fetch.mockClear();
+    await expect(searchMarketplace("https://open-vsx.org/extension/github/copilot")).resolves.toMatchObject([{ registry: "openvsx" }]);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -93,6 +115,29 @@ describe("listMarketplaceVersions", () => {
     );
   });
 
+  it("falls back to normalized variants for any newly published Marketplace extension", async () => {
+    const marketplaceQueries: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("open-vsx.org")) {
+        return { ok: true, json: async () => ({ extensions: [] }) };
+      }
+      const body = JSON.parse(String(init?.body));
+      const query = body.filters[0].criteria[0].value as string;
+      marketplaceQueries.push(query);
+      const extension = query === "Secure Lint Pro" || query === "Secure" ? {
+        extensionName: "secure-lint-pro",
+        displayName: "Secure Lint Pro",
+        publisher: { publisherName: "ExamplePublisher" },
+        versions: [{ version: "1.0.0" }],
+      } : null;
+      return { ok: true, json: async () => ({ results: [{ extensions: extension ? [extension] : [] }] }) };
+    }));
+
+    const results = await searchMarketplace("SecureLintPro");
+    expect(results).toEqual(expect.arrayContaining([expect.objectContaining({ extension_id: "ExamplePublisher.secure-lint-pro" })]));
+    expect(marketplaceQueries).toEqual(expect.arrayContaining(["SecureLintPro", "Secure Lint Pro", "Secure"]));
+  });
+
   it("supports Visual Studio VSIX packages for Deep Scan", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
@@ -143,3 +188,4 @@ describe("listMarketplaceVersions", () => {
     expect(body.filters[0].criteria).toEqual([{ filterType: 18, value: "GitHub" }]);
   });
 });
+
