@@ -52,6 +52,10 @@ export function evaluatePublicStatus(input: HealthInput): PublicStatus {
   const refreshAge = Number.isFinite(refreshTime) && refreshTime <= now.getTime()
     ? now.getTime() - refreshTime
     : null;
+  const runnerSeenAt = input.runner.last_seen_at ? Date.parse(input.runner.last_seen_at) : NaN;
+  const currentHeartbeat = Number.isFinite(runnerSeenAt)
+    && runnerSeenAt <= now.getTime()
+    && now.getTime() - runnerSeenAt < 12 * 60_000;
   const services: PublicService[] = [
     service(
       "registry",
@@ -72,7 +76,7 @@ export function evaluatePublicStatus(input: HealthInput): PublicStatus {
     service(
       "deep-scan",
       "Deep Scan",
-      "Queue acceptance and scanner-runner heartbeat.",
+      "Scanner-runner health; this check does not verify queue write capacity.",
       input.runner.status === "ready"
         ? "operational"
         : input.runner.accepting_requests
@@ -81,11 +85,11 @@ export function evaluatePublicStatus(input: HealthInput): PublicStatus {
             ? "degraded"
           : "outage",
       input.runner.status === "ready"
-        ? input.runner.last_seen_at && Date.now() - new Date(input.runner.last_seen_at).getTime() < 12 * 60_000
-          ? "Runner heartbeat is current and requests are accepted."
-          : "Runner is idle; requests are accepted and queued work is dispatched automatically."
+        ? currentHeartbeat
+          ? "Runner heartbeat is current; queue write capacity is not verified."
+          : "Runner status is ready, but no current heartbeat is available. Queue write capacity is not verified."
         : input.runner.accepting_requests
-          ? "Requests are accepted, but the latest runner heartbeat is delayed."
+          ? "The latest runner heartbeat is delayed. Queue acceptance is unverified; new scan requests may fail or be delayed."
           : input.publicMirrorAvailable
             ? "Public registry reads are available from the mirror; scan requests wait for the primary data store."
           : "Deep Scan is not currently configured to accept requests.",
