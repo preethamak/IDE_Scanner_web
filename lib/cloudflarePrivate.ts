@@ -2,6 +2,7 @@ import "server-only";
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { freshScanGenerationId, FreshScanGenerationUnavailableError } from "./scanGenerationState";
 import { WorkspaceConflictError } from "@/lib/workspaceConflict";
 import { recordOperationalEvent } from "@/lib/admin/telemetry";
 
@@ -48,25 +49,31 @@ export type AppAuthUser = AppUser & {
 };
 
 export function privateDb(): PrivateDatabase {
+  let freshMode = process.env.ABSCISSA_FRESH_SCAN_GENERATION === "1";
   try {
     const env = getCloudflareContext().env as unknown as Record<string, unknown>;
-    const freshMode = (typeof env.ABSCISSA_FRESH_SCAN_GENERATION === "string" && env.ABSCISSA_FRESH_SCAN_GENERATION.trim()
-      ? env.ABSCISSA_FRESH_SCAN_GENERATION : process.env.ABSCISSA_FRESH_SCAN_GENERATION) === "1";
+    if (typeof env.ABSCISSA_FRESH_SCAN_GENERATION === "string" && env.ABSCISSA_FRESH_SCAN_GENERATION.trim()) {
+      freshMode = env.ABSCISSA_FRESH_SCAN_GENERATION === "1";
+    }
     if (freshMode) {
-      // Never route fresh-mode writes into the historic registry fallback.
-      // Require all three explicitly distinct binding handles before serving
-      // the fresh generation; operators must additionally verify database IDs.
-      const primary = env.ABSCISSA_SCAN_DATA as PrivateDatabase | undefined;
-      const previous = env.ABSCISSA_PREVIOUS_SCAN_DATA;
-      const legacy = env.ABSCISSA_LEGACY_SCAN_DATA;
-      if (primary && previous && legacy && primary !== previous && primary !== legacy && previous !== legacy) return primary;
-      throw new Error("Fresh Cloudflare scan generation bindings are incomplete or ambiguous.");
+      // Require the immutable writer generation and the exact five isolated
+      // binding handles. Object inequality is a local sanity check, not proof
+      // of physical database-ID isolation: the operator must verify that.
+      freshScanGenerationId();
+      const handles = [env.ABSCISSA_SCAN_DATA, env.ABSCISSA_PREVIOUS_SCAN_DATA,
+        env.ABSCISSA_LEGACY_SCAN_DATA, env.ABSCISSA_REGISTRY, env.ABSCISSA_AGENT_DATA];
+      if (handles.every(handle => handle != null && typeof (handle as PrivateDatabase).prepare === "function" &&
+          typeof (handle as PrivateDatabase).batch === "function") && new Set(handles).size === handles.length) {
+        return handles[0] as PrivateDatabase;
+      }
+      throw new FreshScanGenerationUnavailableError();
     }
     const db = (env.ABSCISSA_SCAN_DATA || env.ABSCISSA_REGISTRY) as PrivateDatabase | undefined;
     if (db) return db;
   } catch {
     // Local tests and the Node dev server do not have a Cloudflare context.
   }
+  if (freshMode) throw new FreshScanGenerationUnavailableError();
   throw new Error("Cloudflare D1 private storage is not available.");
 }
 

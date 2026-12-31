@@ -14,6 +14,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 import { gunzipSync } from "node:zlib";
 import { parseCookies, privateDb, newId, nowIso, requestIsSecure, sessionHash, type AppAuthUser, type PrivateDatabase } from "@/lib/cloudflarePrivate";
 import { runtimeEnv } from "@/lib/runtimeEnv";
+import { freshScanGenerationRequested, FreshScanGenerationUnavailableError } from "./scanGenerationState";
 import { deepScanSupportError, resolveMarketplaceExtension, type MarketplaceRegistry } from "@/lib/marketplace";
 import { DeepScanUnsupportedError } from "@/lib/deepScanSupport";
 import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct } from "@/lib/cloudflareRegistry";
@@ -37,6 +38,9 @@ export type CloudflareCanonicalJobInput = {
 };
 
 export function cloudflarePrivateAvailable(): boolean {
+  // Provider-selection predicate, not a health check: a declared fresh
+  // generation must never silently jump to a different write provider.
+  if (freshScanGenerationRequested()) return true;
   try { privateDb(); return true; } catch { return false; }
 }
 
@@ -113,6 +117,9 @@ export async function enqueueCloudflareCanonicalJobs(jobs: readonly CloudflareCa
 
 export async function queueCloudflareDeepScan(extensionId: string, requestedVersion: string | undefined, request: Request, user: AppAuthUser, force = false, scanPurpose: "user_request" | "team_badge" = "user_request"): Promise<Row> {
   const db = privateDb();
+  // Public intake cannot claim that the current production scanner can run
+  // a fresh staging job. Await generation-aware dispatch interoperability.
+  if (freshScanGenerationRequested()) throw new FreshScanGenerationUnavailableError();
   const catalog = await getCloudflareRegistryCatalogExtension<{ id?: string; latest_version?: string }>(extensionId);
   // The D1 catalog knows identity and version, but it does not certify that a
   // Marketplace package contains the VS Code manifest required by Deep Scan.
@@ -183,6 +190,7 @@ export class GuestTrialLimitError extends Error {
 export async function queueCloudflareGuestDeepScan(extensionId: string, requestedVersion: string | undefined, request: Request, trialToken: string, force = false): Promise<Row> {
   if (!trialToken) throw new Error("A trial session is required.");
   const db = privateDb();
+  if (freshScanGenerationRequested()) throw new FreshScanGenerationUnavailableError();
   const trialKey = requesterHash(request);
   const trial = await cloudflareGuestTrialStatus(request);
   const catalog = await getCloudflareRegistryCatalogExtension<{ id?: string; latest_version?: string }>(extensionId);
@@ -219,6 +227,9 @@ export async function queueCloudflareGuestDeepScan(extensionId: string, requeste
 
 export async function dispatchCloudflareDeepScan(jobId: string, minimumIntervalSeconds = 0): Promise<boolean> {
   const db = privateDb();
+  // Never dispatch a fresh staging writer's job to the existing main scanner
+  // workflow, which has no generation/origin-bound dispatch contract.
+  if (freshScanGenerationRequested()) return false;
   let job: Row | null;
   try {
     job = await db.prepare(`SELECT dispatch_count,updated_at,status,

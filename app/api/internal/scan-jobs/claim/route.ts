@@ -3,6 +3,8 @@ import { validRunnerSecret } from "@/lib/internalRunnerAuth";
 import { serviceDb } from "@/lib/supabase";
 import { claimCloudflareJob, cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { runtimeEnv } from "@/lib/runtimeEnv";
+import { privateDb } from "@/lib/cloudflarePrivate";
+import { freshScanGenerationId, freshScanGenerationRequested, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 import { classifyD1ScanQueueError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 import { SCAN_PURPOSES } from "../../../../../scripts/prepared-report-protocol-v1.mjs";
 
@@ -19,7 +21,7 @@ const scanJobIdPattern = /^(?:candidate-)?[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{
 
 export async function POST(request: Request) {
   if (!validRunnerSecret(request.headers.get("authorization"))) return NextResponse.json({ error: "Unauthorized runner." }, { status: 401 });
-  const payload = await request.json().catch(() => ({})) as { runner_id?: string; job_id?: string | null; github_run_id?: string | number | null; github_sha?: string | null };
+  const payload = await request.json().catch(() => ({})) as { runner_id?: string; job_id?: string | null; github_run_id?: string | number | null; github_sha?: string | null; scan_generation?: unknown };
   const runnerId = String(payload.runner_id || "github-actions");
   if (!/^[a-zA-Z0-9._:-]{1,120}$/.test(runnerId)) return NextResponse.json({ error: "Invalid runner identity." }, { status: 400 });
   const jobId = payload.job_id ? String(payload.job_id) : null;
@@ -29,12 +31,23 @@ export async function POST(request: Request) {
   const githubSha = String(payload.github_sha || "").trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(githubSha)) return NextResponse.json({ error: "Invalid GitHub build identity." }, { status: 400 });
 
+  // A generation-aware runner must not accidentally claim/write on an old
+  // endpoint. Legacy callers omit this field; any explicit value is rejected.
+  if (!freshScanGenerationRequested() && Object.hasOwn(payload, "scan_generation"))
+    return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+
   if (cloudflarePrivateAvailable()) {
     try {
+      const generation = freshScanGenerationId();
+      if (generation) {
+        privateDb();
+        if (!freshScanRequestOriginMatches(request) || payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+      }
       const job = await claimCloudflareJob({ runnerId, jobId, githubRunId, githubSha });
       if (!job) return new NextResponse(null, { status: 204 });
-      return NextResponse.json({ id: job.id, extension_id: job.extension_id, version: job.version, ...claimedPurpose(job.scan_purpose), target_platform: String(job.target_platform || ""), callback_url: `${runtimeEnv("NEXT_PUBLIC_SITE_URL") || "https://abscissa.dev"}/api/internal/scan-results` });
+      return NextResponse.json({ id: job.id, extension_id: job.extension_id, version: job.version, ...claimedPurpose(job.scan_purpose), target_platform: String(job.target_platform || ""), ...(generation ? { scan_generation: generation } : {}), callback_url: `${runtimeEnv("NEXT_PUBLIC_SITE_URL") || "https://abscissa.dev"}/api/internal/scan-results` });
     } catch (error) {
+      if (error instanceof FreshScanGenerationUnavailableError) return NextResponse.json(scanGenerationUnavailableResponse(), { status: 503, headers: { "Cache-Control": "no-store" } });
       const failure = classifyD1ScanQueueError(error);
       console.error("Cloudflare scan claim failed: " + failure);
       const response = scanQueueFailureResponse(failure);

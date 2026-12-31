@@ -4,6 +4,7 @@ import { cloudflarePrivateAvailable } from "@/lib/cloudflareDeepScan";
 import { getCloudflareRunnerHeartbeat } from "@/lib/cloudflareRunnerStatus";
 import { privateDb } from "@/lib/cloudflarePrivate";
 import { runtimeEnv } from "@/lib/runtimeEnv";
+import { freshScanGenerationRequested } from "./scanGenerationState";
 
 export type DeepScanHealth = {
   accepting_requests: boolean;
@@ -13,6 +14,7 @@ export type DeepScanHealth = {
 
 export async function getDeepScanHealth(): Promise<DeepScanHealth> {
   if (cloudflarePrivateAvailable()) {
+    if (freshScanGenerationRequested()) return { accepting_requests: false, status: "configuration_unavailable", last_seen_at: null };
     if (!runtimeEnv("GITHUB_ACTIONS_TOKEN")) return { accepting_requests: false, status: "configuration_unavailable", last_seen_at: null };
     try {
       const db = privateDb();
