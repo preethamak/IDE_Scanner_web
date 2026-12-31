@@ -5,7 +5,7 @@ import { benchmarkRows } from "@/lib/websiteBenchmarkRows";
 import { classifyD1ScanQueueError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 import { cloudflarePrivateAvailable, enqueueCloudflareCanonicalJobs } from "@/lib/cloudflareDeepScan";
 import { privateDb } from "@/lib/cloudflarePrivate";
-import { freshScanGenerationId, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
+import { freshScanGenerationId, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -45,7 +45,7 @@ export async function POST(request: Request) {
       const generation = freshScanGenerationId();
       if (generation) {
         privateDb();
-        if (payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+        if (!freshScanRequestOriginMatches(request) || payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
       }
       const queued = await enqueueCloudflareCanonicalJobs(normalized);
       return NextResponse.json({ jobs: queued, ...(generation ? { scan_generation: generation } : {}) });
