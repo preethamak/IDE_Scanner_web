@@ -37,13 +37,15 @@ let queries: Array<{ sql: string; values: unknown[]; kind: "first" | "all" }>;
 let transformPage: (rows: Row[], index: number) => Row[];
 let transformFirst: (row: Row | null, sql: string) => Row | null;
 let pageIndex: number;
-let adapter: { prepare: (sql: string) => ReturnType<typeof statement> };
-
-function statement(sql: string, values: unknown[] = []): {
-  bind: (...args: unknown[]) => ReturnType<typeof statement>;
+let pageSuccess: boolean | undefined;
+type Statement = {
+  bind: (...args: unknown[]) => Statement;
   first: () => Promise<Row | null>;
-  all: () => Promise<{ success: boolean; results: Row[] }>;
-} {
+  all: () => Promise<{ success?: boolean; results: Row[] }>;
+};
+let adapter: { prepare: (sql: string) => Statement };
+
+function statement(sql: string, values: unknown[] = []): Statement {
   return {
     bind: (...args) => statement(sql, args),
     first: async () => {
@@ -52,7 +54,7 @@ function statement(sql: string, values: unknown[] = []): {
     },
     all: async () => {
       queries.push({ sql, values, kind: "all" });
-      return { success: true, results: transformPage(sqlite.prepare(sql).all(...values), pageIndex++) };
+      return { ...(pageSuccess === undefined ? {} : { success: pageSuccess }), results: transformPage(sqlite.prepare(sql).all(...values), pageIndex++) };
     },
   };
 }
@@ -121,6 +123,7 @@ beforeEach(() => {
   for (const name of ["0003_private_guardrails.sql", "0012_scan_publication_releases.sql", "0013_publication_accuracy_gate.sql"]) sqlite.exec(migration(name));
   queries = [];
   pageIndex = 0;
+  pageSuccess = true;
   transformPage = rows => rows;
   transformFirst = row => row;
   adapter = { prepare: sql => statement(sql) };
@@ -200,6 +203,13 @@ describe("GET /api/rules bounded D1 cohort", () => {
     expect(mocks.hydrate).not.toHaveBeenCalled();
   });
 
+  it.each([false, undefined])("rejects failed or missing D1 success evidence (%s)", async success => {
+    seed(1);
+    pageSuccess = success;
+    await unavailable();
+    expect(mocks.hydrate).not.toHaveBeenCalled();
+  });
+
   it("rejects duplicate/nonadvancing scan IDs across pages", async () => {
     seed(18);
     transformPage = (rows, index) => index === 1 ? [{ ...rows[0], scan_id: "scan-0015" }, rows[1]] : rows;
@@ -236,6 +246,27 @@ describe("GET /api/rules bounded D1 cohort", () => {
     activate(1);
     addMember(0, { report: bundle("fixture.ext-0000", "1.0.0", { artifact_sha256: "f".repeat(64) }) });
     await unavailable();
+    expect(mocks.hydrate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { artifact_sha256: { digest } },
+    { artifact_sha256: null },
+    { artifact_sha256: "" },
+    { artifact_identity: [digest], artifact_sha256: digest },
+    { artifact_identity: { extension_id: 1, version: "1.0.0", sha256: digest } },
+    { artifact_identity: { extension_id: "fixture.ext-0000", version: false, sha256: digest } },
+  ])("rejects an explicitly supplied malformed identity alias: %j", async detail => {
+    activate(1);
+    addMember(0, { report: bundle("fixture.ext-0000", "1.0.0", detail) });
+    await unavailable();
+  });
+
+  it("accepts equivalent canonical digest casing without sacrificing exact artifact identity", async () => {
+    seed(1);
+    sqlite.prepare("UPDATE app_scan_publication_release_reports SET artifact_sha256=?").run(digest.toUpperCase());
+    const response = await GET();
+    expect(response.status).toBe(200);
     expect(mocks.hydrate).toHaveBeenCalledTimes(1);
   });
 
