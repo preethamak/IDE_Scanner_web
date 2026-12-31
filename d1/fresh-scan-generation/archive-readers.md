@@ -26,13 +26,16 @@ handles (current, previous, legacy, registry and agent), exact staging origin
 `https://testui.abscissa.dev`, and a private operator-assigned, canonical UUID
 `ABSCISSA_SCAN_GENERATION_ID`. That UUID is an opaque immutable generation
 identifier, not a credential, a D1 database ID, or a proof that the physical
-bindings are distinct. Never reuse it on writer rotation. The offline metadata
+bindings are distinct. Never reuse it on writer rotation. Multi-scan and both
+prepared and ordinary report-object writes must remain disabled: their
+fresh-generation storage and reconciliation paths are not rehearsed here. The offline metadata
 preflight and operator verification of actual IDs are still necessary.
 
 For a future paired runner protocol, authenticated canonical enqueue and claim
-requests include exact `scan_generation`, echoed in the success response.
+requests must arrive at the exact staging request origin and include exact
+`scan_generation`, echoed in the success response.
 A signed result/failure callback includes the same value inside its already
-HMAC-verified JSON bytes, before current-job lookup. Missing, stale or
+HMAC-verified JSON bytes, from the same staging origin, before current-job lookup. Missing, stale or
 noncanonical generation values are rejected with a sanitized HTTP 409, without
 looking up or updating either archive; an invalid topology returns HTTP 503
 without changing providers. The callback only addresses a current claimed job
