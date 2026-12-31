@@ -36,6 +36,7 @@ let sqlite: SQLite;
 let queries: Array<{ sql: string; values: unknown[]; kind: "first" | "all" }>;
 let transformPage: (rows: Row[], index: number) => Row[];
 let transformFirst: (row: Row | null, sql: string) => Row | null;
+let malformedFirst: boolean;
 let pageIndex: number;
 let pageSuccess: boolean | undefined;
 type Statement = {
@@ -50,6 +51,7 @@ function statement(sql: string, values: unknown[] = []): Statement {
     bind: (...args) => statement(sql, args),
     first: async () => {
       queries.push({ sql, values, kind: "first" });
+      if (malformedFirst) return undefined as unknown as null;
       return transformFirst(sqlite.prepare(sql).get(...values) ?? null, sql);
     },
     all: async () => {
@@ -126,6 +128,7 @@ beforeEach(() => {
   pageSuccess = true;
   transformPage = rows => rows;
   transformFirst = row => row;
+  malformedFirst = false;
   adapter = { prepare: sql => statement(sql) };
   mocks.available.mockReturnValue(true);
   mocks.privateDb.mockReturnValue(adapter);
@@ -329,6 +332,11 @@ describe("GET /api/rules bounded D1 cohort", () => {
 
   it("does not use alternate-provider data when D1 lookup itself fails", async () => {
     transformFirst = () => { throw new Error("storage unavailable"); };
+    await unavailable();
+  });
+
+  it("does not interpret malformed active-release evidence as genuine absence", async () => {
+    malformedFirst = true;
     await unavailable();
   });
 
