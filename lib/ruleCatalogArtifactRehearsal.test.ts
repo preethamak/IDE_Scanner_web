@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { catalogFromCloudflareReleaseMember } from "./rules";
-import { beginRuleCatalogRehearsal, verifyRuleCatalogRehearsal, MAX_RULE_CATALOG_ARTIFACT_BYTES } from "./ruleCatalogArtifactRehearsal";
+import { beginRuleCatalogRehearsal, verifyRuleCatalogRehearsal, MAX_RULE_CATALOG_ARTIFACT_BYTES, MAX_HYDRATED_REPORT_BYTES, MAX_HYDRATED_BATCH_BYTES } from "./ruleCatalogArtifactRehearsal";
 
 const build = "a".repeat(40);
 const policy = "policy-1";
@@ -232,6 +232,24 @@ describe("offline immutable rule catalog producer and reader", () => {
     const batch = name === "unexpected" ? [rowFor(99)] : name === "duplicate" ? [rowFor(0), rowFor(0)]
       : Array.from({ length: 17 }, (_, i) => rowFor(i));
     expect(() => builder.appendHydratedRows(batch)).toThrow();
+    expect(() => builder.finish()).toThrow(/no longer open/);
+  });
+
+  it("checks individual UTF-8 byte length before attempting to parse hydrated JSON", () => {
+    const builder = beginRuleCatalogRehearsal(inputFor(1).makeInput());
+    // Repeated multibyte text uses fewer JS characters than UTF-8 bytes.
+    const oversized = "é".repeat(MAX_HYDRATED_REPORT_BYTES / 2 + 1);
+    expect(() => builder.appendHydratedRows([{ ...rowFor(0), report_json: oversized }])).toThrow(/decoded callback byte bound/);
+    expect(() => builder.finish()).toThrow(/no longer open/);
+  });
+
+  it("checks aggregate batch bytes before parsing any individually bounded report", () => {
+    const builder = beginRuleCatalogRehearsal(inputFor(16).makeInput());
+    // Reuse one ~4 MiB synthetic string rather than allocating 64 MiB of
+    // distinct payloads. Each row is below the individual decoded bound.
+    const repeated = "x".repeat(MAX_HYDRATED_BATCH_BYTES / 16 + 1);
+    const bounded = Array.from({ length: 16 }, (_, i) => ({ ...rowFor(i), report_json: repeated }));
+    expect(() => builder.appendHydratedRows(bounded)).toThrow(/aggregate byte bound/);
     expect(() => builder.finish()).toThrow(/no longer open/);
   });
 
