@@ -163,15 +163,15 @@ function validBundle() {
   };
 }
 
-function jobRequest(body: Record<string, unknown>, authorized = true) {
-  return new Request(origin + "/api/internal/scan-jobs", {
+function jobRequest(body: Record<string, unknown>, authorized = true, requestOrigin = origin) {
+  return new Request(requestOrigin + "/api/internal/scan-jobs", {
     method: "POST", headers: { Authorization: "Bearer " + (authorized ? runnerSecret : "bad"), "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
 }
-function signedCallback(body: Record<string, unknown>, signed = true) {
+function signedCallback(body: Record<string, unknown>, signed = true, requestOrigin = origin) {
   const bytes = JSON.stringify(body);
-  return new Request(origin + "/api/internal/scan-results", {
+  return new Request(requestOrigin + "/api/internal/scan-results", {
     method: "POST", headers: { "Content-Type": "application/json", "x-ide-scanner-signature": signed ? createHmac("sha256", callbackSecret).update(bytes).digest("hex") : "bad" },
     body: bytes,
   });
@@ -301,6 +301,10 @@ describe("fresh scan generation through actual authenticated route entry points 
     const good = env;
     for (const bad of [
       { ...good, ABSCISSA_SCAN_GENERATION_ID: "" },
+      { ...good, ABSCISSA_SCAN_GENERATION_ID: generation + "\n" },
+      { ...good, MULTI_SCAN_ENABLED: "true" },
+      { ...good, ABSCISSA_PREPARED_REPORT_OBJECT_WRITES: "1" },
+      { ...good, ABSCISSA_REPORT_OBJECT_WRITES: "1" },
       { ...good, NEXT_PUBLIC_SITE_URL: "https://abscissa.dev" },
       { ...good, ABSCISSA_PREVIOUS_SCAN_DATA: undefined },
       { ...good, ABSCISSA_LEGACY_SCAN_DATA: currentHandle },
@@ -321,6 +325,10 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }, false))).status).toBe(401);
     expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }, false))).status).toBe(401);
     expect((await callback(signedCallback({ job_id: previousJob, scan_generation: generation, error: "bad" }, false))).status).toBe(401);
+    const badOrigin = "https://abscissa.dev";
+    expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }, true, badOrigin))).status).toBe(409);
+    expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }, true, badOrigin))).status).toBe(409);
+    expect((await callback(signedCallback({ job_id: previousJob, scan_generation: generation, error: "old" }, true, badOrigin))).status).toBe(409);
     for (const wrongGeneration of [undefined, previousGeneration, generation.toUpperCase()]) {
       expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: wrongGeneration }))).status).toBe(409);
     }
