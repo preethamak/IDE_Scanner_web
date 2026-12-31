@@ -19,7 +19,7 @@ type ScanState =
   | "error";
 type Health = {
   accepting_requests?: boolean;
-  status?: "ready" | "runner_delayed" | "configuration_unavailable";
+  status?: "ready" | "runner_delayed" | "configuration_unavailable" | "storage_unavailable";
 };
 type ExistingJob = {
   auth_required?: boolean;
@@ -44,12 +44,12 @@ async function fetchDeepScanHealth(): Promise<Health> {
     const body = (await response.json().catch(() => null)) as Health | null;
     if (
       !body ||
-      !["ready", "runner_delayed", "configuration_unavailable"].includes(
+      !["ready", "runner_delayed", "configuration_unavailable", "storage_unavailable"].includes(
         String(body.status),
       )
     )
       throw new Error("Invalid Deep Scan health response.");
-    if (!response.ok && body.status !== "configuration_unavailable")
+    if (!response.ok && body.status !== "configuration_unavailable" && body.status !== "storage_unavailable")
       throw new Error(`Request failed with ${response.status}`);
     return body;
   } finally {
@@ -101,6 +101,7 @@ export default function DeepScanButton({
     | "ready"
     | "runner_delayed"
     | "configuration_unavailable"
+    | "storage_unavailable"
     | "network_unavailable"
   >("checking");
   const [message, setMessage] = useState("");
@@ -123,11 +124,13 @@ export default function DeepScanButton({
       if (healthResult.status === "fulfilled") {
         const runner = healthResult.value;
         setHealth(
-          runner.accepting_requests
-            ? runner.status === "runner_delayed"
-              ? "runner_delayed"
-              : "ready"
-            : "configuration_unavailable",
+          runner.status === "storage_unavailable"
+            ? "storage_unavailable"
+            : runner.accepting_requests
+              ? runner.status === "runner_delayed"
+                ? "runner_delayed"
+                : "ready"
+              : "configuration_unavailable",
         );
       } else {
         setHealth("network_unavailable");
@@ -167,10 +170,8 @@ export default function DeepScanButton({
         setState(nextState);
         setMessage(
           nextState === "queued"
-            ? job.dispatch === "scheduled"
-              ? "Queued for the next scheduled isolated analysis runner."
-              : "Starting the isolated analysis runner…"
-            : "Analyzers are inspecting the exact artifact.",
+            ? "Scan job queued. Runner progress is not yet verified."
+            : "The runner reports this scan as running.",
         );
       } else if (job?.status === "failed") {
         setState("error");
@@ -209,7 +210,7 @@ export default function DeepScanButton({
         consecutiveFailures += 1;
         if (consecutiveFailures >= 3) {
           setMessage(
-            "Progress updates are temporarily offline. The scan is still running and will reconnect automatically.",
+            "Progress updates are temporarily offline. Current scan progress cannot be verified.",
           );
         }
         requestInFlight = false;
@@ -239,7 +240,7 @@ export default function DeepScanButton({
         consecutiveFailures += 1;
         if (consecutiveFailures >= 3)
           setMessage(
-            "The analysis service is delayed. This page will keep reconnecting safely.",
+            "The analysis service is delayed. Current scan progress cannot be verified.",
           );
         return;
       }
@@ -276,25 +277,26 @@ export default function DeepScanButton({
           body.error || "Deep Scan failed. Retry when the runner is available.",
         );
         window.clearInterval(timer);
-      } else {
-        const nextState = body.status === "running" ? "running" : "queued";
+      } else if (body.status === "queued" || body.status === "running") {
+        const nextState = body.status;
         setState(nextState);
-        // The runner is best-effort and can take a few minutes to start. Reassure
-        // the user instead of leaving a silent spinner; the poll still resolves to
-        // a terminal state on its own once the job passes its deadline.
+        // Only the last confirmed status is known. Waiting does not guarantee
+        // a runner starts or a terminal result arrives.
         const waited = Date.now() - startedAt;
         if (waited > 120_000)
           setMessage(
             nextState === "running"
               ? "Still analyzing the exact artifact — larger extensions take a few minutes."
-              : "Waiting for an available runner. This resolves automatically; you can safely leave this page.",
+              : "Waiting for an available runner. Scan completion is not yet verified.",
           );
         else
           setMessage(
             nextState === "running"
-              ? "Analyzers are inspecting the exact artifact."
-              : "Starting the isolated analysis runner…",
+              ? "The runner reports this scan as running."
+              : "Scan job queued. Runner progress is not yet verified.",
           );
+      } else {
+        setMessage("The analysis service returned no recognized scan status. Current progress cannot be verified.");
       }
     }, 5000);
     return () => window.clearInterval(timer);
@@ -359,6 +361,10 @@ export default function DeepScanButton({
         setGuestTrialRemaining(0);
         setGuestTrialExhausted(true);
       }
+      if ((response.status === 507 && body.code === "scan_storage_capacity_exceeded")
+        || (response.status === 429 && ["daily_read_quota", "daily_write_quota"].includes(String(body.code)))) {
+        setHealth("storage_unavailable");
+      }
       setState("error");
       setMessage(body.error || "Deep Scan is temporarily unavailable.");
       return;
@@ -383,10 +389,10 @@ export default function DeepScanButton({
       router.refresh();
       return;
     }
-    if (!body.id) {
+    if (!body.id || !["queued", "running"].includes(String(body.status))) {
       setState("error");
       setMessage(
-        "The analysis service accepted the request without a trackable job. Try again.",
+        "The analysis service replied without a trackable job. Acceptance could not be verified.",
       );
       return;
     }
@@ -394,9 +400,9 @@ export default function DeepScanButton({
     setJobId(String(body.id));
     setState(body.status === "running" ? "running" : "queued");
     setMessage(
-      body.dispatch === "scheduled"
-        ? "Queued for the next scheduled isolated analysis runner."
-        : "Runner started. Preparing the exact published artifact for analysis.",
+      body.status === "running"
+        ? "The runner reports this scan as running."
+        : "Scan job queued. Runner progress is not yet verified.",
     );
   }
 
@@ -425,6 +431,8 @@ export default function DeepScanButton({
   }
 
   const unavailable = health === "configuration_unavailable";
+  const storageUnavailable = health === "storage_unavailable";
+  const accountAction = signedOut && !guestTrialAvailable && guestTrialExhausted;
   return (
     <div
       className={
@@ -437,6 +445,7 @@ export default function DeepScanButton({
         className="button buttonDark"
         onClick={queue}
         disabled={
+          (storageUnavailable && !accountAction) ||
           (!signedOut &&
             !["ready", "runner_delayed", "network_unavailable"].includes(
               health,
@@ -454,6 +463,8 @@ export default function DeepScanButton({
           <>
             <LoaderCircle className="spin" size={16} /> Analyzing
           </>
+        ) : storageUnavailable && !accountAction ? (
+          "Deep Scan storage unavailable"
         ) : guestTrialAvailable && !signedOut ? (
           <>
             Try {guestTrialRemaining || 5} free scan{guestTrialRemaining === 1 ? "" : "s"} <ScanSearch size={16} />
@@ -480,7 +491,7 @@ export default function DeepScanButton({
           </>
         )}
       </button>
-      {guestTrialAvailable && !signedOut ? (
+      {guestTrialAvailable && !signedOut && !storageUnavailable ? (
         <span className="actionNotice" role="status">
           {guestTrialRemaining || 5} free scan{guestTrialRemaining === 1 ? "" : "s"} without sign-in. Sign in to save history and monitor releases.
         </span>
@@ -490,14 +501,20 @@ export default function DeepScanButton({
           Open Analysis Report
         </Link>
       ) : null}
-      {!signedOut &&
+      {storageUnavailable ? (
+        <span className="actionError" role="status">
+          {state === "error" && message
+            ? message
+            : "Scan storage is temporarily unavailable. New scans are paused and progress may be delayed."}
+        </span>
+      ) : !signedOut &&
         (health === "configuration_unavailable" ? (
           <span className="actionError" role="status">
             Deep Scan is temporarily unavailable. No scan job was created.
           </span>
         ) : health === "network_unavailable" && !message ? (
           <span className="actionNotice" role="status">
-            Availability could not be checked. You can still start a Deep Scan.
+            Availability could not be checked. You can try a Deep Scan, but acceptance is not verified.
           </span>
         ) : message ? (
           <span
