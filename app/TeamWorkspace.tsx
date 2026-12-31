@@ -67,6 +67,7 @@ import {
 import type { DiscoveryResult } from "@/lib/types";
 import { assertExactWatchBaseline, exactReleaseReportHref, monitoringStatus, readExactReleaseIntent, type ExactReleaseIntent } from "@/lib/releaseReviewIntent";
 import { useDialogFocus } from "@/lib/useDialogFocus";
+import { prepareWorkspaceWatch, workspaceWatchReceipt } from "@/lib/workspaceWatchSelection";
 import styles from "@/app/workspace/teamWorkspace.module.css";
 
 type Team = { id: string; name: string; slug: string; role: string };
@@ -1358,79 +1359,66 @@ function WorkspaceSetup({
   const [selected, setSelected] = useState<DiscoveryResult | null>(null);
   const [baseline, setBaseline] = useState<{
     version: string;
-    state: "current" | "pending";
+    state: "current" | "pending" | "existing";
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [confirmationUnknown, setConfirmationUnknown] = useState(false);
   const [error, setError] = useState("");
   async function addExtension() {
-    if (!selected && !pinnedRelease) return;
+    if ((!selected && !pinnedRelease) || savingRef.current || confirmationUnknown) return;
+    const chosen = selected;
+    savingRef.current = true;
     setSaving(true);
     setError("");
+    let submitted = false;
     try {
       const headers = await getAuthHeaders();
       if (!headers.Authorization) throw new Error("Your session expired. Sign in again.");
-      // A public Marketplace result is sufficient to start a watch. A
-      // cataloged scan is optional here and only upgrades the initial baseline
-      // when one is already available.
-      let scan: Record<string, unknown> | null = pinnedRelease ? { id: pinnedRelease.scanId } : null;
-      if (!pinnedRelease && selected) {
-      try {
-        const productResponse = await fetch(
-          `/api/extensions/${encodeURIComponent(selected.extension_id)}`,
-        );
-        const product = await productResponse.json().catch(() => ({}));
-        if (productResponse.ok && product.scan && typeof product.scan === "object") {
-          scan = product.scan as Record<string, unknown>;
+      // A public Marketplace result is sufficient to start a watch.
+      // The watchlist endpoint resolves Marketplace extensions directly.
+      // Optional evidence must match the selected source and version.
+      let watch = !pinnedRelease && chosen ? prepareWorkspaceWatch(chosen) : null;
+      if (watch && chosen) {
+        try {
+          const productResponse = await fetch(
+            `/api/extensions/${encodeURIComponent(chosen.extension_id)}`,
+            { cache: "no-store" },
+          );
+          if (productResponse.ok) watch = prepareWorkspaceWatch(chosen, await productResponse.json());
+        } catch {
+          // A metadata-only watch is still possible without published evidence.
         }
-      } catch {
-        // The watchlist endpoint resolves Marketplace extensions directly.
       }
-      }
-      const payload: Record<string, string> = {
-        extension_id: pinnedRelease?.extensionId || selected!.extension_id,
-        version: pinnedRelease?.version || selected!.version,
-      };
-      // An exact pinned report carries its own registry identity. Do not
-      // silently force Marketplace when the selected source is unknown.
-      if (!pinnedRelease && selected?.registry) payload.registry = selected.registry;
-      if (scan?.id) payload.baseline_scan_id = String(scan.id);
-      let response = await fetch(
+      const payload = pinnedRelease
+        ? { extension_id: pinnedRelease.extensionId, version: pinnedRelease.version, baseline_scan_id: pinnedRelease.scanId }
+        : watch!.payload;
+      submitted = true;
+      const response = await fetch(
         `/api/teams/${encodeURIComponent(team.id)}/watchlist`,
         {
           method: "POST",
-          headers: {
-            ...headers,
-            "Content-Type": "application/json",
-          },
+          headers: { ...headers, "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         },
       );
-      if (!response.ok && payload.baseline_scan_id && !pinnedRelease) {
-        delete payload.baseline_scan_id;
-        response = await fetch(
-          `/api/teams/${encodeURIComponent(team.id)}/watchlist`,
-          {
-            method: "POST",
-            headers: {
-              ...headers,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(payload),
-          },
-        );
-      }
       const body = await response.json().catch(() => ({}));
-      if (!response.ok)
-        throw new Error(
-          String(
-            body.error || "This extension could not be added to monitoring.",
-          ),
-        );
-      if (pinnedRelease) assertExactWatchBaseline(body, pinnedRelease);
-      setBaseline({
-        version: String(body.baseline_version || pinnedRelease?.version || selected?.version),
-        state: body.monitoring_state === "monitoring" ? "current" : "pending",
-      });
+      if (!response.ok) {
+        submitted = false;
+        throw new Error(String(body.error || "This extension could not be added to monitoring."));
+      }
+
+      if (pinnedRelease) {
+        assertExactWatchBaseline(body, pinnedRelease);
+        setBaseline({ version: pinnedRelease.version, state: body.monitoring_state === "monitoring" ? "current" : "pending" });
+      } else if (watch && chosen) {
+        const receipt = workspaceWatchReceipt(body, watch);
+        if (receipt === "unverified") {
+          throw new Error("Monitoring could not be confirmed. Open the workspace to refresh status before trying again.");
+        }
+        setSelected(chosen);
+        setBaseline({ version: chosen.version, state: receipt === "pending" ? "pending" : receipt === "existing" ? "existing" : "current" });
+      }
       trackProductEvent({
         name: "watch_created",
         source_route: window.location.pathname,
@@ -1440,10 +1428,12 @@ function WorkspaceSetup({
       catch { /* Monitoring has been saved; storage is optional. */ }
       setStep(2);
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not add the extension.",
-      );
+      if (submitted) setConfirmationUnknown(true);
+      setError(submitted
+        ? "Monitoring could not be confirmed. Open the workspace to refresh status before trying again."
+        : cause instanceof Error ? cause.message : "Could not add the extension.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -1489,14 +1479,14 @@ function WorkspaceSetup({
               <SetupHeading
                 number="01"
                 title={pinnedRelease ? "Monitor your selected release." : "Choose your first extension."}
-                body={pinnedRelease ? "The extension, version, and scan below came from your selected report. This setup will not substitute the latest release." : "Search for an extension your team already uses. GuardRails will attach monitoring to the exact available report."}
+                body={pinnedRelease ? "The extension, version, and scan below came from your selected report. This setup will not substitute the latest release." : "Choose a VS Marketplace release. Matching complete evidence can establish a baseline; otherwise monitoring starts with metadata only."}
               />
               {pinnedRelease ? <div className={styles.selectedSetupExtension}>
                 <CheckCircle2 /><div><strong>{pinnedRelease.extensionId}</strong><code>{pinnedRelease.version} · Scan {pinnedRelease.scanId}</code><Link href={exactReleaseReportHref(pinnedRelease)}>Open selected report</Link></div>
               </div> : <div className={styles.setupSearch}>
                 <ExtensionSearch
                   initialQuery={initialExtension}
-                  onSelect={setSelected}
+                  onSelect={(choice) => { if (!savingRef.current && !confirmationUnknown) setSelected(choice); }}
                   submitLabel="Find extension"
                 />
               </div>
@@ -1507,7 +1497,7 @@ function WorkspaceSetup({
                   <div>
                     <strong>{selected.display_name}</strong>
                     <code>
-                      {selected.extension_id}@{selected.version}
+                      {selected.extension_id}@{selected.version} · {selected.registry === "vs-marketplace" ? "VS Marketplace" : selected.registry === "openvsx" ? "Open VSX" : "Registry unconfirmed"}
                     </code>
                   </div>
                   <CheckCircle2 />
@@ -1515,9 +1505,9 @@ function WorkspaceSetup({
               ) : null}
               <SetupError error={error} />
               <footer>
-                <button disabled={saving} onClick={() => void onComplete()}>Skip for now</button>
+                <button disabled={saving} onClick={() => void onComplete()}>{confirmationUnknown ? "Open workspace to check status" : "Skip for now"}</button>
                 <button
-                  disabled={(!selected && !pinnedRelease) || saving}
+                  disabled={(!selected && !pinnedRelease) || saving || confirmationUnknown || (!pinnedRelease && selected?.registry !== "vs-marketplace")}
                   onClick={() => void addExtension()}
                 >
                   {saving ? "Starting monitoring…" : "Start monitoring"}
@@ -1543,9 +1533,10 @@ function WorkspaceSetup({
                     <CheckCircle2 /> {pinnedRelease?.extensionId || selected?.display_name} monitored
                   </strong>
                   <strong>
-                    {baseline?.state === "current" ? <CheckCircle2 /> : <CircleAlert />}{" "}
+                    {baseline?.state !== "pending" ? <CheckCircle2 /> : <CircleAlert />}{" "}
                     {baseline?.state === "current"
                       ? "Baseline established"
+                      : baseline?.state === "existing" ? "Existing exact baseline retained"
                       : "A scan is needed before you can compare updates"}
                   </strong>
                   <strong>
