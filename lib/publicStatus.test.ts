@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/api/status/route";
 
-const { getSnapshot } = vi.hoisted(() => ({ getSnapshot: vi.fn() }));
+const { getSnapshot, getRunner } = vi.hoisted(() => ({ getSnapshot: vi.fn(), getRunner: vi.fn(async () => ({ accepting_requests: false, status: "storage_unavailable", last_seen_at: null as string | null })) }));
 vi.mock("next/cache", () => ({ unstable_cache: (fn: unknown) => fn }));
-vi.mock("@/lib/deepScanHealth", () => ({ getDeepScanHealth: async () => ({ accepting_requests: false, status: "storage_unavailable", last_seen_at: null }) }));
+vi.mock("@/lib/deepScanHealth", () => ({ getDeepScanHealth: getRunner }));
 vi.mock("@/lib/cloudflareDeepScan", () => ({ cloudflarePrivateAvailable: () => false }));
 vi.mock("@/lib/supabase", () => ({ serviceDb: () => { throw new Error("database unavailable"); } }));
 vi.mock("@/lib/cloudflareRegistry", () => ({ getCloudflareRegistryPublication: vi.fn() }));
@@ -28,6 +28,40 @@ describe("public product status", () => {
     expect(value.overall).toBe("operational");
     expect(value.services).toHaveLength(5);
   });
+  it("reports a delayed runner without promising new queue writes", () => {
+    const value = evaluatePublicStatus({
+      runner: { ...ready, status: "runner_delayed", last_seen_at: "2026-08-06T11:00:00.000Z" },
+      newestRegistryRefresh: "2026-08-07T10:00:00.000Z",
+      scanFailureRate: 0,
+      notificationFailureRate: 0,
+      databaseReachable: true,
+      now: new Date("2026-08-07T11:00:00.000Z"),
+    });
+    expect(value.overall).toBe("degraded");
+    expect(value.services.find((item) => item.id === "deep-scan")).toMatchObject({
+      state: "degraded",
+      description: "Scanner-runner health; this check does not verify queue write capacity.",
+      detail: "The latest runner heartbeat is delayed. Queue acceptance is unverified; new scan requests may fail or be delayed.",
+    });
+  });
+
+  it.each([
+    ["2026-08-07T10:59:00.000Z", "Runner heartbeat is current; queue write capacity is not verified."],
+    ["2026-08-07T09:00:00.000Z", "Runner status is ready, but no current heartbeat is available. Queue write capacity is not verified."],
+    ["2026-08-07T12:00:00.000Z", "Runner status is ready, but no current heartbeat is available. Queue write capacity is not verified."],
+    [null, "Runner status is ready, but no current heartbeat is available. Queue write capacity is not verified."],
+  ] as const)("does not infer queue capacity for runner status ready with heartbeat %s", (lastSeenAt, detail) => {
+    const value = evaluatePublicStatus({
+      runner: { ...ready, last_seen_at: lastSeenAt },
+      newestRegistryRefresh: "2026-08-07T10:00:00.000Z",
+      scanFailureRate: 0,
+      notificationFailureRate: 0,
+      databaseReachable: true,
+      now: new Date("2026-08-07T11:00:00.000Z"),
+    });
+    expect(value.services.find((item) => item.id === "deep-scan")).toMatchObject({ state: "operational", detail });
+  });
+
   it("reports unknown instead of inventing a healthy result", () => {
     const value = evaluatePublicStatus({
       runner: ready,
@@ -114,6 +148,22 @@ describe("public product status", () => {
 });
 
 describe("public status API with mirror fallback", () => {
+  it("exposes the honest delayed-runner message through the public GET contract", async () => {
+    getRunner.mockResolvedValueOnce({ accepting_requests: true, status: "runner_delayed", last_seen_at: "2026-08-06T11:00:00.000Z" });
+    getSnapshot.mockResolvedValueOnce({
+      generated_at: new Date().toISOString(),
+      metrics: { freshness: { "vs-marketplace": new Date().toISOString(), openvsx: null } },
+    });
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const value = await response.json();
+    expect(value.overall).toBe("degraded");
+    expect(value.services.find((item: { id: string }) => item.id === "deep-scan")).toMatchObject({
+      state: "degraded",
+      detail: "The latest runner heartbeat is delayed. Queue acceptance is unverified; new scan requests may fail or be delayed.",
+    });
+  });
+
   it("does not infer source freshness from a newly generated mirror of old scans", async () => {
     getSnapshot.mockResolvedValueOnce({
       generated_at: new Date().toISOString(),
