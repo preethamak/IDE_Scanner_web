@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authenticated } from "@/lib/auth";
+import { authenticated, AuthenticationError } from "@/lib/auth";
 import { normalizeMarketplaceId } from "@/lib/marketplace";
 import { serviceDb } from "@/lib/supabase";
 import { serverDb } from "@/lib/supabaseServer";
@@ -10,6 +10,7 @@ import { newSessionToken, privateDb } from "@/lib/cloudflarePrivate";
 import { guestTrialCookie, guestTrialToken, getSupabaseGuestJobForRelease, newGuestTrialToken, supabaseGuestTrialStatus } from "@/lib/supabaseGuestTrial";
 import { DeepScanUnsupportedError } from "@/lib/deepScanSupport";
 import { classifyD1ScanQueueError, isD1ProviderError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
+import { freshScanGenerationRequested, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse } from "@/lib/scanGenerationState";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,7 +24,8 @@ function scanStorageFailure(error: unknown) {
 async function cloudflareAuthenticatedUser(request: Request) {
   try {
     return (await authenticated(request)).user;
-  } catch {
+  } catch (error) {
+    if (freshScanGenerationRequested() && !(error instanceof AuthenticationError)) throw error;
     return null;
   }
 }
@@ -31,6 +33,9 @@ async function cloudflareAuthenticatedUser(request: Request) {
 export async function GET(request: Request) {
   try {
     if (cloudflarePrivateAvailable()) {
+      // Validate generation topology before auth can be mistaken for a guest
+      // or any fallback provider can interpret the request.
+      if (freshScanGenerationRequested()) privateDb();
       const url = new URL(request.url);
       const extensionId = normalizeMarketplaceId(url.searchParams.get("extension_id") || "");
       const version = (url.searchParams.get("version") || "").trim();
@@ -112,6 +117,7 @@ export async function GET(request: Request) {
       ? NextResponse.json(await scanProgressPayload(service, result.data))
       : new NextResponse(null, { status: 204 });
   } catch (error) {
+    if (error instanceof FreshScanGenerationUnavailableError) return NextResponse.json(scanGenerationUnavailableResponse(), { status: 503, headers: { "Cache-Control": "no-store" } });
     const storage = scanStorageFailure(error);
     if (storage) return storage;
     return NextResponse.json(
@@ -129,6 +135,12 @@ export async function POST(request: Request) {
       force?: boolean;
     };
     if (cloudflarePrivateAvailable()) {
+      // Existing dispatch cannot target the staging generation. Do not
+      // create user/guest jobs or consume a trial in this rehearsal.
+      if (freshScanGenerationRequested()) {
+        privateDb();
+        return NextResponse.json(scanGenerationUnavailableResponse(), { status: 503, headers: { "Cache-Control": "no-store" } });
+      }
       const user = await cloudflareAuthenticatedUser(request);
       const extensionId = normalizeMarketplaceId(String(payload.extension_id || ""));
       if (!user) {
@@ -174,6 +186,7 @@ export async function POST(request: Request) {
       status: String(result.status) === "complete" ? 200 : 202,
     });
   } catch (error) {
+    if (error instanceof FreshScanGenerationUnavailableError) return NextResponse.json(scanGenerationUnavailableResponse(), { status: 503, headers: { "Cache-Control": "no-store" } });
     if (error instanceof GuestTrialLimitError || (error instanceof Error && error.name === "GuestTrialLimitError")) return NextResponse.json({ error: error.message, code: "guest_trial_exhausted" }, { status: 429 });
     if (error instanceof DeepScanUnsupportedError || (error instanceof Error && error.name === "DeepScanUnsupportedError")) return NextResponse.json({ error: error.message, code: "scan_unsupported" }, { status: 422 });
     if (
