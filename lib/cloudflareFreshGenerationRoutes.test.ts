@@ -39,7 +39,7 @@ import { POST as publicIntake, GET as publicProgress } from "@/app/api/deep-scan
 import { GET as jobProgress } from "@/app/api/deep-scans/[id]/route";
 import { GET as exactReport } from "@/app/api/extensions/[id]/versions/[version]/scans/[scanId]/route";
 import { privateDb, sessionHash } from "./cloudflarePrivate";
-import { dispatchCloudflareDeepScan, saveCloudflareScanResult } from "./cloudflareDeepScan";
+import { dispatchCloudflareDeepScan, saveCloudflareScanResult, failCloudflareScan } from "./cloudflareDeepScan";
 import { getDeepScanHealth } from "./deepScanHealth";
 
 type Value = string | number | null;
@@ -281,7 +281,9 @@ describe("fresh scan generation through actual authenticated route entry points 
       expect(snapshot(current)).toEqual(beforeCallback);
     }
     expect((await callback(signedCallback(success))).status).toBe(503);
-    await expect(saveCloudflareScanResult(job, validBundle(), undefined, { attempt: fixtureAttempt, bodySha256: artifactSha, providerRequest: { ...providerRequest(), registry: "vs-marketplace" } })).rejects.toThrow();
+    const successFence = { attempt: fixtureAttempt, bodySha256: artifactSha, providerRequest: { ...providerRequest(), registry: "vs-marketplace" as const } };
+    await expect(saveCloudflareScanResult(job, validBundle(), undefined, successFence)).rejects.toThrow();
+    await expect(failCloudflareScan(job, "not a failure receipt", successFence)).rejects.toThrow();
     const selfAsserted = validBundle();
     Object.assign(selfAsserted.extensions[0].artifact_identity, { original_registry_artifact: true, registry: "vs-marketplace" });
     expect((await callback(signedCallback({ ...success, bundle: selfAsserted }))).status).toBe(503);
