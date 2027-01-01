@@ -61,7 +61,9 @@ production route or binding is modified. A UUID alone is not proof of worker att
 source-only receiver attempt fence requires the authenticated claim response's
 `scan_attempt` (`attempt_count`, `runner_id`, `github_run_id`, `scanner_build`)
 inside the signed callback, with exact lowercase build, positive run ID and
-monotonic positive attempt count. A fresh claim only binds an already known
+monotonic positive attempt count (do not reset/reuse counters in the same generation).
+The attempt object has exactly four fields; the run ID is a positive safe
+integer, with a canonical decimal string also accepted on claim. A fresh claim only binds an already known
 scanner build. A D1 batch conditionally inserts the result if that persisted
 attempt is still running; dependent chunk/preview, terminal job and receipt
 writes are anchored to the newly inserted scan ID. Failure receipt and the
@@ -69,7 +71,11 @@ conditional terminal transition likewise share a transaction. Exact receipt
 replay checks job/attempt/scan ID and SHA-256 of the authenticated transport
 bytes; preserve the exact signed body for retries (recompressing or rebuilding
 JSON need not yield identical bytes). A missing or different receipt is a
-conflict, not a successful replay. Fresh callback runner-status telemetry is
+conflict, not a successful replay. Semantic rejection of a success bundle may
+record a fenced failed terminal state and return 422; retrying that rejected
+bundle or sending a different failure body does not acknowledge success.
+Only an exact explicit failure-body receipt can replay a failed response.
+Fresh callback runner-status telemetry is
 not written, because the existing global runner status has no attempt fence.
 The draft scanner counterpart #86 predates this attempt field and is not
 compatible; another reviewed sender change and independently verified
