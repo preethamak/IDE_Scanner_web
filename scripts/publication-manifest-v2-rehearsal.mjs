@@ -1,3 +1,4 @@
+import { canonicalEvidenceDigest } from "./incremental-publication-observation.mjs";
 import { gateTargetPlatform } from "../lib/gateRelationshipReview.mjs";
 import { MAX_PUBLICATION_REPORTS, validatePublicationManifest } from "./publication-manifest.mjs";
 
@@ -85,18 +86,22 @@ function acquisitionMatches(acquisition, expected) {
   return observed !== null && verified !== null && verified >= observed;
 }
 
-function nativeIntegrityConsistent(artifact, expectedHash) {
+function nativeIntegrityConsistent(artifact, expectedHash, expectedIntegrityHash) {
   if (artifact.original_registry_artifact !== true
     || (artifact.verified !== undefined && artifact.verified !== true)
     || (artifact.registry_integrity_mismatch !== undefined && artifact.registry_integrity_mismatch !== false)) return false;
-  if (artifact.signature === undefined) return true; // compact projection; adapter must verify the native signature evidence
   const signature = object(artifact.signature);
-  if (!signature || (signature.metadata_matches_artifact !== undefined && signature.metadata_matches_artifact !== true)) return false;
-  if (signature.package_integrity === undefined) return true;
+  if (!signature || !Object.keys(signature).length
+    || (signature.metadata_matches_artifact !== undefined && signature.metadata_matches_artifact !== true)) return false;
+  // Use the same canonical digest as the exact-byte observer and reuse gate.
+  // A separate copied digest field cannot hide changed native metadata.
+  try {
+    if (canonicalEvidenceDigest(signature) !== expectedIntegrityHash) return false;
+  } catch { return false; }
   const integrity = object(signature.package_integrity);
   return Boolean(integrity && (integrity.matched === undefined || integrity.matched === true)
     && (integrity.metadata_mismatch === undefined || integrity.metadata_mismatch === false)
-    && (integrity.actual === undefined || (digest(integrity.actual, false) && integrity.actual.toLowerCase() === expectedHash))
+    && digest(integrity.actual, false) && integrity.actual.toLowerCase() === expectedHash
     && (integrity.expected === undefined || (digest(integrity.expected, false) && integrity.expected.toLowerCase() === expectedHash)));
 }
 
@@ -111,7 +116,7 @@ function reportMatches(report, member, acquisition, expected) {
     && (report.registry === undefined || report.registry === expected[0])
     && (report.target_platform === undefined || report.target_platform === expected[3])
     && sameIdentity(identity(artifact, artifact.sha256, false), expected)
-    && nativeIntegrityConsistent(artifact, expected[4])
+    && nativeIntegrityConsistent(artifact, expected[4], acquisition.registry_integrity_sha256)
     && digest(report.report_payload_sha256) && report.report_payload_sha256 === member.report_payload_sha256
     && digest(report.registry_integrity_sha256) && report.registry_integrity_sha256 === acquisition.registry_integrity_sha256
     && report.analysis_status === "complete" && report.coverage_percent === 100
