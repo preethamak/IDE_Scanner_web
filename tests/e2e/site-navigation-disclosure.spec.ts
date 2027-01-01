@@ -22,6 +22,15 @@ test("desktop More uses ordinary links and restores focus on Escape", async ({ p
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(first).toBeHidden();
   await expect(toggle).toBeFocused();
+
+  // Escape outside the open panel must not move focus back to More.
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const registry = nav.getByRole("link", { name: "Registry", exact: true });
+  await registry.focus();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(registry).toBeFocused();
 });
 
 test("phone navigation discloses the route links, closes on Escape and can be reopened", async ({ page }) => {
