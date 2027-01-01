@@ -16,7 +16,7 @@ no hosted binding, no database write and no publication activation.
   query (flags 1|2|128: all versions, files and asset URI), exact package GET, and
   repeat the same query. No arbitrary caller URL, fallback provider or latest
   version is allowed. The query response must contain exactly one listing with
-  persistent extensionId and publisherId UUIDs, and exactly one matching
+  persistent extensionId and publisherId UUIDs, an affirmative public listing flag, and exactly one matching
   version/platform. An absent/null Marketplace platform means universal; an
   unknown explicit platform is not a wildcard.
 - The selected version must declare exactly one VSIX asset type. Only the exact
@@ -77,6 +77,6 @@ exact capture match returns `provenanceVerified:false` and
 Run `npx vitest run scripts/marketplace-capture-rehearsal.test.mjs` under repository
 Node 22. Fixtures exercise exact matches, duplicate metadata, wrong identities
 and platforms, URL/redirect/transport failures, time and byte mismatch, and
-deterministic evidence digest. Local Node 26 executed all 49 identical
+deterministic evidence digest. Local Node 26 executed all 52 identical
 assertion bodies using node:test in an in-memory harness; exact Vitest/Web CI
 is separate.

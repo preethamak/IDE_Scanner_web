@@ -92,9 +92,10 @@ function captureMatches(capture, method, url, requestBody, maxBytes, allowedType
     capture.body.length>=1 && capture.body.length<=maxBytes && capture.content_length===capture.body.length;
 }
 
+const flagsOf = row => typeof row.flags === "string" ? row.flags.split(",").map(f=>f.trim().toLowerCase()) : [];
 function unavailable(row) {
   if (row.flags !== undefined && typeof row.flags !== "string") return true;
-  const flags = (row.flags ?? "").split(",").map(f=>f.trim().toLowerCase());
+  const flags = flagsOf(row);
   return row.blocking != null || flags.some(f=>["blocked","private","unpublished"].includes(f));
 }
 
@@ -103,7 +104,7 @@ function selectSlot(parsed, slot) {
   const extensions=parsed.results[0]?.extensions;
   if (!Array.isArray(extensions) || extensions.length!==1) return null;
   const ext=extensions[0];
-  if (!object(ext) || !object(ext.publisher) || unavailable(ext) ||
+  if (!object(ext) || !object(ext.publisher) || unavailable(ext) || !flagsOf(ext).includes("public") ||
       !text(ext.publisher.publisherName,/^[A-Za-z0-9][A-Za-z0-9-]*$/) ||
       !text(ext.extensionName,/^[A-Za-z0-9][A-Za-z0-9-]*$/) ||
       (ext.publisher.publisherName+"."+ext.extensionName).toLowerCase()!==slot.extension_id ||
@@ -119,8 +120,10 @@ function selectSlot(parsed, slot) {
   if (candidates.length!==1) return null;
   const v=candidates[0];
   if (unavailable(v) || !validUtc(v.lastUpdated) ||
-      !Array.isArray(v.files) || !v.files.every(object) ||
-      v.files.filter(f=>f.assetType===VSIX).length!==1) return null;
+      !Array.isArray(v.files) || !v.files.every(object)) return null;
+  const packageFiles=v.files.filter(f=>f.assetType===VSIX);
+  if (packageFiles.length!==1 || typeof packageFiles[0].source!=="string" ||
+      packageFiles[0].source.length<1 || packageFiles[0].source.length>2048) return null;
 
   // Deliberately support just the known exact fallback shape. Never use the
   // metadata file source URL, CDN URL, explicit redirect=true, or an unknown
