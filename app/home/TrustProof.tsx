@@ -17,9 +17,10 @@ export default async function TrustProof({ lastScan }: { lastScan: string | null
     </div>)}</dl>
     <div>{metrics.as_of ? <span>
       Registry snapshot · {metrics.as_of.slice(0, 10)} UTC
-      {scanDate && scanDate !== metrics.as_of.slice(0, 10) ? <> · Latest scan <time dateTime={scanDate}>{scanDate}</time></> : null}
+      {scanDate ? <> · Preview scan date <time dateTime={scanDate}>{scanDate}</time></> : <> · Preview scan date unavailable</>}
+      {" · Snapshot date is not scan freshness"}
     </span> : <span>Registry data unavailable</span>}
-      <Link href="/metrics">How to read these numbers ↗</Link>
+      <Link href="/status">Scan service status ↗</Link>
     </div>
   </section>;
 }
