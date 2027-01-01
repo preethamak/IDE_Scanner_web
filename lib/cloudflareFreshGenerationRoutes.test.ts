@@ -365,23 +365,55 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect(legacyHandle.batch).not.toHaveBeenCalled();
   });
 
-  it("demonstrates partial admission on a mid-batch write failure and leaves it for reconciliation", async () => {
+  it("rolls back all jobs and their creation events on a sixth-insert failure", async () => {
     const jobs = Array.from({ length: 10 }, (_, i) => ({
       ...canonicalJob, extension_id: "fixture.partial-" + i,
     }));
-    // No automatic retry: the current enqueue route is intentionally tested
-    // as it exists; a 503 is NOT evidence that no rows were persisted.
+    const pristine = snapshot(current);
     current.exec("CREATE TRIGGER fixture_abort_sixth BEFORE INSERT ON app_scan_jobs WHEN NEW.extension_id='fixture.partial-5' BEGIN SELECT RAISE(ABORT,'synthetic admission failure'); END;");
     const result = await enqueue(jobRequest({ jobs, scan_generation: generation }));
     expect(result.status).toBe(503);
-    expect(current.prepare("SELECT extension_id FROM app_scan_jobs ORDER BY extension_id").all()).toEqual(
-      jobs.slice(0, 5).map(j => ({ extension_id: j.extension_id })),
-    );
-    expect(count(current, "app_scan_reports")).toBe(0);
-    expect(previousHandle.batch).not.toHaveBeenCalled();
-    expect(legacyHandle.batch).not.toHaveBeenCalled();
+    expect(snapshot(current)).toEqual(pristine);
   });
 
+  it("rejects duplicate input before writes and a concurrent admission before partial commit", async () => {
+    const jobs = Array.from({ length: 10 }, (_, i) => ({
+      ...canonicalJob, extension_id: "fixture.race-" + i,
+    }));
+    const pristine = snapshot(current);
+    expect((await enqueue(jobRequest({ jobs: [jobs[0], { ...jobs[0], extension_id: jobs[0].extension_id.toUpperCase() }], scan_generation: generation }))).status).toBe(503);
+    expect(snapshot(current)).toEqual(pristine);
+    const competitor = "cccccccc-2222-4222-8222-cccccccccccc";
+    let raced: ReturnType<typeof snapshot> | undefined;
+    beforeNextBatch = async () => {
+      current.prepare("INSERT INTO app_scan_jobs(id,extension_id,version,scan_purpose,status,expected_scanner_build,target_platform,created_at,updated_at) VALUES(?,?,?,'public_intelligence','queued',?,?,?,?)")
+        .run(competitor,jobs[5].extension_id,jobs[5].version,build,"universal",ts,ts);
+      raced = snapshot(current);
+    };
+    const result = await enqueue(jobRequest({ jobs, scan_generation: generation }));
+    expect(result.status).toBe(503);
+    expect(raced).toBeDefined();
+    expect(snapshot(current)).toEqual(raced);
+  });
+
+  it("rejects a conflicting active build and a terminal dedup turnover without creating partial work", async () => {
+    const jobs = [canonicalJob, { ...canonicalJob, extension_id: "fixture.extra" }];
+    const original = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
+    expect(original.status).toBe(200);
+    const existing = (await original.json()).jobs[0].id;
+    const queued = snapshot(current);
+    expect((await enqueue(jobRequest({ jobs: [{ ...canonicalJob, scanner_build: "c".repeat(40) }, jobs[1]], scan_generation: generation }))).status).toBe(503);
+    expect(snapshot(current)).toEqual(queued);
+    let raced: ReturnType<typeof snapshot> | undefined;
+    beforeNextBatch = async () => {
+      current.prepare("UPDATE app_scan_jobs SET status='complete' WHERE id=?").run(existing);
+      raced = snapshot(current);
+    };
+    expect((await enqueue(jobRequest({ jobs, scan_generation: generation }))).status).toBe(503);
+    expect(raced).toBeDefined();
+    expect(snapshot(current)).toEqual(raced);
+    expect(count(current, "app_scan_jobs")).toBe(1);
+  });
 
   for (const workerFailure of [false, true]) {
     it("atomically rejects an obsolete " + (workerFailure ? "failure" : "result") + " after pre-read and before its actual batch", async () => {
