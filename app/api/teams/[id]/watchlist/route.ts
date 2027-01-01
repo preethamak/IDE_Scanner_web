@@ -13,6 +13,23 @@ import { getVersionScanProduct } from "@/lib/productData";
 import { serverDb } from "@/lib/supabaseServer";
 import { teamApiError } from "@/lib/teamApiError";
 
+// A previously successful refresh is not proof of current coverage once its
+// next scheduled deadline has passed. Keep the evidence timestamps visible,
+// but never persist a synthetic status or write to the scheduler here.
+function monitoringFreshness<T extends Record<string, unknown>>(health: T): T | (T & { status: string; error: string }) {
+  if (health.status !== "healthy") return health;
+  const now = Date.now();
+  const last = typeof health.last_checked_at === "string" ? Date.parse(health.last_checked_at) : NaN;
+  const next = typeof health.next_check_at === "string" ? Date.parse(health.next_check_at) : NaN;
+  if (!Number.isFinite(last) || !Number.isFinite(next) || last > now || next <= last) {
+    return { ...health, status: "degraded", error: "The registry check schedule could not be verified." };
+  }
+  if (next <= now) {
+    return { ...health, status: "degraded", error: "The expected registry check is overdue. New releases may not have been observed." };
+  }
+  return health;
+}
+
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const { user, provider } = await authenticated(request); const { id } = await context.params;
@@ -23,7 +40,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         && ["healthy", "degraded", "unknown"].includes(String(state.monitoring.status))
         ? state.monitoring as Record<string, unknown>
         : null;
-      return NextResponse.json({ items: state.watchlist, health: monitoring || { status: "unknown", last_checked_at: null, next_check_at: null, cadence_hours: 6, error: "Monitoring has not completed its first scheduled check." } });
+      return NextResponse.json({ items: state.watchlist, health: monitoringFreshness(monitoring || { status: "unknown", last_checked_at: null, next_check_at: null, cadence_hours: 6, error: "Monitoring has not completed its first scheduled check." }) });
     }
     const db=serviceDb();
     const [{ data, error }, refreshResult] = await Promise.all([
@@ -33,9 +50,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (error) throw error;
     const latest=new Map<string,Record<string,unknown>>();
     for(const row of (refreshResult.data||[]) as Array<Record<string,unknown>>){const registry=String(row.registry||"");if(registry&&!latest.has(registry))latest.set(registry,row)}
-    const refreshes=[...latest.values()]; const completed=refreshes.map((row)=>String(row.completed_at||"")).filter(Boolean).sort().at(-1)||null;
-    const failed=refreshes.find((row)=>String(row.status)==="failed"); const next=completed?new Date(new Date(completed).getTime()+6*60*60*1000).toISOString():null;
-    return NextResponse.json({ items: data || [], health:{status:failed?"degraded":completed?"healthy":"unknown",last_checked_at:completed,next_check_at:next,cadence_hours:6,error:failed?String(failed.error||"A registry refresh failed."):null} });
+    const refreshes=[...latest.values()];
+    const completed=refreshes.map((row)=>String(row.completed_at||"")).filter(value => Number.isFinite(Date.parse(value))).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;
+    const failed=refreshes.find((row)=>String(row.status)==="failed"); const next=completed?new Date(Date.parse(completed)+6*60*60*1000).toISOString():null;
+    const health = refreshResult.error
+      ? { status: "unknown", last_checked_at: null, next_check_at: null, cadence_hours: 6, error: "Registry check history is unavailable." }
+      : {status:failed?"degraded":completed?"healthy":"unknown",last_checked_at:completed,next_check_at:next,cadence_hours:6,error:failed?String(failed.error||"A registry refresh failed."):null};
+    return NextResponse.json({ items: data || [], health: monitoringFreshness(health) });
   } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Team watchlist lookup failed." }, { status: 403 }); }
 }
 
