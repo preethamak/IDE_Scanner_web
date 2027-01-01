@@ -113,6 +113,22 @@ describe("inactive atomic report quarantine projection",()=>{
     expect(quarantineAcquisitionForRehearsal(args)).toEqual({quarantined:true,reason:"replayed",quarantineId:outcome.quarantineId,...flags});
     expect(tables()).toEqual(t);
   });
+  it("accepts only the canonical extension ID as the preserved object-form report key",()=>{
+    const {args,payload,reseal}=fixture();
+    const detail=payload.bundle.extensions[0];
+    payload.bundle.extensions={"other.extension":detail};reseal();
+    reject(args,"report-identity-mismatch");
+    payload.bundle.extensions={"Publisher.Extension":detail};reseal();
+    reject(args,"report-identity-mismatch");
+    payload.bundle.extensions={"publisher.extension":detail};reseal();
+    expect(quarantineAcquisitionForRehearsal(args)).toMatchObject({quarantined:true,...flags});
+    expect(product().reports).toEqual([]);
+  });
+  it.each([["registry","openvsx"],["target_platform","darwin-arm64"]])("rejects mismatched outer declared %s", (key,value)=>{
+    const {args,payload,reseal}=fixture();
+    payload.bundle.extensions[0][key]=value;reseal();
+    reject(args,"report-identity-mismatch");
+  });
   it("keeps a signed self-asserted original flag quarantined",()=>{
     const {args,payload,reseal}=fixture();
     payload.bundle.extensions[0].artifact_identity.original_registry_artifact=true;reseal();
