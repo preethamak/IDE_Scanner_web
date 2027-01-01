@@ -39,7 +39,7 @@ import { POST as publicIntake, GET as publicProgress } from "@/app/api/deep-scan
 import { GET as jobProgress } from "@/app/api/deep-scans/[id]/route";
 import { GET as exactReport } from "@/app/api/extensions/[id]/versions/[version]/scans/[scanId]/route";
 import { privateDb, sessionHash } from "./cloudflarePrivate";
-import { dispatchCloudflareDeepScan } from "./cloudflareDeepScan";
+import { dispatchCloudflareDeepScan, saveCloudflareScanResult } from "./cloudflareDeepScan";
 import { getDeepScanHealth } from "./deepScanHealth";
 
 type Value = string | number | null;
@@ -184,6 +184,9 @@ function signedCallback(body: Record<string, unknown>, signed = true, requestOri
   });
 }
 const canonicalJob = { extension_id: extension, version: "1.0.0", scan_purpose: "public_intelligence", registry: "vs-marketplace", scanner_build: build, target_platform: "universal" };
+function providerRequest(job = canonicalJob) {
+  return { extension_id: job.extension_id.toLowerCase(), version: job.version, registry: job.registry, target_platform: job.target_platform };
+}
 function claimInput(jobId?: string) { return { runner_id: "fixture-runner", github_sha: build, github_run_id: 7, ...(jobId ? { job_id: jobId } : {}) }; }
 function exactRead(scanId: string, token?: string) {
   return exactReport(new Request(origin + "/api/report", { headers: token ? { Authorization: "Bearer " + token } : undefined }), {
@@ -245,14 +248,14 @@ afterEach(() => {
 });
 
 describe("fresh scan generation through actual authenticated route entry points (offline only)", () => {
-  it("creates canonical work, claims and stores only in current; exact public access still requires attested membership", async () => {
+  it("creates and claims canonical work but blocks unproven success without mutating report storage", async () => {
     const created = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
     expect(created.status).toBe(200);
     const queued = await created.json();
     expect(queued).toMatchObject({ scan_generation: generation, jobs: [{ extension_id: extension, version: "1.0.0", status: "queued" }] });
     const job = queued.jobs[0].id;
     expect(count(current, "app_scan_jobs")).toBe(1);
-    const notClaimed = await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: fixtureAttempt, bundle: validBundle() }));
+    const notClaimed = await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: fixtureAttempt, provider_request: providerRequest(), bundle: validBundle() }));
     expect(notClaimed.status).toBe(409);
     expect(await notClaimed.json()).toMatchObject({ code: "scan_job_not_claimed" });
     const beforeClaim = snapshot(current);
@@ -270,25 +273,22 @@ describe("fresh scan generation through actual authenticated route entry points 
       expect(await mismatch.json()).toMatchObject({ code: "scan_generation_mismatch" });
       expect(snapshot(current)).toEqual(beforeCallback);
     }
-    const saved = await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: fixtureAttempt, bundle: validBundle() }));
-    expect(saved.status).toBe(200);
-    const result = await saved.json();
-    const scanId = result.scan_id;
-    expect(scanId).toEqual(expect.any(String));
-    expect(count(current, "app_scan_reports")).toBe(1);
-    expect(current.prepare("SELECT status,expected_scanner_build FROM app_scan_jobs WHERE id=?").get(job)).toMatchObject({ status: "complete", expected_scanner_build: build });
-    const committed = snapshot(current);
-    expect(await (await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: fixtureAttempt, bundle: validBundle() }))).json()).toEqual(result);
-    expect((await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: fixtureAttempt, error: "late error" }))).status).toBe(409);
-    expect(snapshot(current)).toEqual(committed);
-    expect((await exactRead(scanId)).status).toBe(404);
-    // Fixture-only membership simulates an independently attested activation;
-    // this is not a test or implementation of live publication.
-    current.prepare("INSERT INTO app_scan_publication_releases(id,policy_version,ruleset_version,score_schema_version,scanner_build,expected_reports,report_count_at_activation,active,created_at,activated_at,accuracy_gate_corpus_id,accuracy_gate_corpus_version,accuracy_gate_sha256) VALUES('fixture-release','3.0.0','rules-1','2',?,1,1,1,?,?,'fixture-corpus','1',?)").run(build,ts,ts,artifactSha);
-    current.prepare("INSERT INTO app_scan_publication_release_reports(release_id,scan_id,extension_id,version,artifact_sha256) VALUES('fixture-release',?,?,?,?)").run(scanId,extension,"1.0.0",artifactSha);
-    const exact = await exactRead(scanId);
-    expect(exact.status).toBe(200);
-    expect(await exact.json()).toMatchObject({ scan: { id: scanId, artifact_sha256: artifactSha } });
+    const success = { job_id: job, scan_generation: generation, scan_attempt: fixtureAttempt, provider_request: providerRequest(), bundle: validBundle() };
+    for (const invalid of [undefined, null, { ...providerRequest(), registry: "openvsx" }, { ...providerRequest(), version: "2.0.0" },
+      { ...providerRequest(), target_platform: "linux-x64" }, { ...providerRequest(), extension_id: extension.toUpperCase() },
+      { ...providerRequest(), extra: true }]) {
+      expect((await callback(signedCallback({ ...success, provider_request: invalid }))).status).toBe(409);
+      expect(snapshot(current)).toEqual(beforeCallback);
+    }
+    expect((await callback(signedCallback(success))).status).toBe(503);
+    await expect(saveCloudflareScanResult(job, validBundle(), undefined, { attempt: fixtureAttempt, bodySha256: artifactSha, providerRequest: { ...providerRequest(), registry: "vs-marketplace" } })).rejects.toThrow();
+    const selfAsserted = validBundle();
+    Object.assign(selfAsserted.extensions[0].artifact_identity, { original_registry_artifact: true, registry: "vs-marketplace" });
+    expect((await callback(signedCallback({ ...success, bundle: selfAsserted }))).status).toBe(503);
+    expect(snapshot(current)).toEqual(beforeCallback);
+    expect((await callback(signedCallback({ ...success, error: "ambiguous result" }))).status).toBe(409);
+    expect(snapshot(current)).toEqual(beforeCallback);
+    expect(await (await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: fixtureAttempt, error: "fixture failure" }))).json()).toEqual({ status: "failed" });
   });
 
   it("rehearses ten distinct jobs through real routes with bounded, exact terminal accounting", async () => {
@@ -325,7 +325,7 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect(dedup.jobs.every((j: { deduplicated: boolean }) => j.deduplicated)).toBe(true);
     expect(count(current, "app_scan_jobs")).toBe(10);
 
-    const scanIds = new Set<string>();
+    let blockedSuccess = 0;
     for (let i = 0; i < jobs.length; i++) {
       const job = result.jobs[i].id;
       const input = { ...claimInput(job), runner_id: "fixture-runner-" + i, scan_generation: generation };
@@ -344,7 +344,7 @@ describe("fresh scan generation through actual authenticated route entry points 
       const success = i < 8;
       const payload = {
         job_id: job, scan_generation: generation, scan_attempt: receipt.scan_attempt,
-        ...(success ? { bundle } : { error: "synthetic failure" }),
+        ...(success ? { bundle, provider_request: providerRequest(jobs[i]) } : { error: "synthetic failure" }),
       };
       // An attempt for a different runner cannot commit this job.
       const wrong = await callback(signedCallback({
@@ -353,21 +353,25 @@ describe("fresh scan generation through actual authenticated route entry points 
       expect(wrong.status).toBe(409);
       expect(snapshot(current)).toEqual(running);
       const response = await callback(signedCallback(payload));
-      expect(response.status).toBe(200);
-      const terminal = await response.json();
       if (success) {
-        expect(terminal.scan_id).toEqual(expect.any(String));
-        scanIds.add(terminal.scan_id);
-      } else expect(terminal).toEqual({ status: "failed" });
-      const committed = snapshot(current);
-      expect(await (await callback(signedCallback(payload))).json()).toEqual(terminal);
-      expect(snapshot(current)).toEqual(committed);
+        expect(response.status).toBe(503);
+        expect(snapshot(current)).toEqual(running);
+        expect((await callback(signedCallback(payload))).status).toBe(503);
+        blockedSuccess++;
+      } else {
+        expect(response.status).toBe(200);
+        const terminal = await response.json();
+        expect(terminal).toEqual({ status: "failed" });
+        const committed = snapshot(current);
+        expect(await (await callback(signedCallback(payload))).json()).toEqual(terminal);
+        expect(snapshot(current)).toEqual(committed);
+      }
     }
-    expect(scanIds.size).toBe(8);
+    expect(blockedSuccess).toBe(8);
     expect(current.prepare("SELECT status,COUNT(*) AS n FROM app_scan_jobs GROUP BY status ORDER BY status").all()).toEqual([
-      { status: "complete", n: 8 }, { status: "failed", n: 2 },
+      { status: "failed", n: 2 }, { status: "running", n: 8 },
     ]);
-    expect(count(current, "app_scan_reports")).toBe(8);
+    expect(count(current, "app_scan_reports")).toBe(0);
     expect(current.prepare("SELECT COUNT(*) AS n FROM app_scan_publication_release_reports").get()?.n).toBe(0);
     expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }))).status).toBe(204);
     expect(previousHandle.batch).not.toHaveBeenCalled();
@@ -477,7 +481,7 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect(count(current, "app_scan_jobs")).toBe(1);
   });
 
-  for (const workerFailure of [false, true]) {
+  for (const workerFailure of [true]) {
     it("atomically rejects an obsolete " + (workerFailure ? "failure" : "result") + " after pre-read and before its actual batch", async () => {
       const created = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
       const job = (await created.json()).jobs[0].id;
@@ -511,24 +515,20 @@ describe("fresh scan generation through actual authenticated route entry points 
       expect(count(current, "app_scan_reports")).toBe(0);
       // Test the other old-attempt terminal path too, then succeed with the
       // actual new claim. The stale response never reveals the report ID.
-      expect((await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: firstAttempt, ...(workerFailure ? { bundle } : { error: "late failure" }) }))).status).toBe(409);
+      expect((await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: firstAttempt, ...(workerFailure ? { bundle, provider_request: providerRequest() } : { error: "late failure" }) }))).status).toBe(409);
       expect(snapshot(current)).toEqual(successorSnapshot);
-      const fresh = { job_id: job, scan_generation: generation, scan_attempt: successor, bundle };
-      const completed = await callback(signedCallback(fresh));
-      expect(completed.status).toBe(200);
-      const result = await completed.json();
-      expect(result.scan_id).toEqual(expect.any(String));
+      const fresh = { job_id: job, scan_generation: generation, scan_attempt: successor, error: "new worker failure" };
+      expect(await (await callback(signedCallback(fresh))).json()).toEqual({ status: "failed" });
       const terminal = snapshot(current);
-      expect(terminal.chunks.length).toBeGreaterThan(1);
-      expect(terminal.previews).toHaveLength(1);
-      expect(await (await callback(signedCallback(fresh))).json()).toEqual(result);
-      expect((await callback(signedCallback({ ...fresh, bundle: validBundle() }))).status).toBe(409);
+      expect(terminal.chunks).toHaveLength(0);
+      expect(terminal.previews).toHaveLength(0);
+      expect(await (await callback(signedCallback(fresh))).json()).toEqual({ status: "failed" });
       expect((await callback(signedCallback(stale))).status).toBe(409);
       expect(snapshot(current)).toEqual(terminal);
     });
   }
 
-  it("rolls back every dependent result write when the final receipt insert fails", async () => {
+  it("blocks fresh report, chunks, previews and receipt before any successful result transaction", async () => {
     const created = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
     const job = (await created.json()).jobs[0].id;
     const claimed = await claim(jobRequest({ ...claimInput(job), scan_generation: generation }));
@@ -538,13 +538,21 @@ describe("fresh scan generation through actual authenticated route entry points 
     const bundle = validBundle();
     Object.assign(bundle.metadata, { fixture_padding: "x".repeat(210000) });
     Object.assign(bundle.extensions[0], { artifact_inventory: { source_previews: [{ path: "src/index.js", content: "const example = true;" }] } });
-    const payload = { job_id: job, scan_generation: generation, scan_attempt: attempt, bundle };
+    const payload = { job_id: job, scan_generation: generation, scan_attempt: attempt, provider_request: providerRequest(), bundle };
     expect((await callback(signedCallback(payload))).status).toBe(503);
     expect(snapshot(current)).toEqual(running);
     current.exec("DROP TRIGGER fixture_abort_result_receipt");
-    expect((await callback(signedCallback(payload))).status).toBe(200);
-    expect(snapshot(current).chunks.length).toBeGreaterThan(1);
-    expect(snapshot(current).previews).toHaveLength(1);
+    expect((await callback(signedCallback(payload))).status).toBe(503);
+    expect(snapshot(current)).toEqual(running);
+  });
+
+  it("rejects a signed terminal failure for a provider-less running orphan", async () => {
+    const orphan = "cccccccc-2222-4222-8222-cccccccccccc";
+    current.prepare("INSERT INTO app_scan_jobs(id,extension_id,version,scan_purpose,status,expected_scanner_build,target_platform,runner_id,github_run_id,attempt_count,created_at,updated_at) VALUES(?,?,?,'public_intelligence','running',?,?,?,?,?,?,?)")
+      .run(orphan,extension,"1.0.0",build,"universal",fixtureAttempt.runner_id,fixtureAttempt.github_run_id,fixtureAttempt.attempt_count,ts,ts);
+    const running = snapshot(current);
+    expect((await callback(signedCallback({ job_id: orphan, scan_generation: generation, scan_attempt: fixtureAttempt, error: "orphan failure" }))).status).toBe(409);
+    expect(snapshot(current)).toEqual(running);
   });
 
   it("rolls back the failure receipt if the terminal job update aborts", async () => {
@@ -594,21 +602,19 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect(snapshot(current)).toEqual(failed);
   });
 
-  it("does not acknowledge a semantic result rejection as a successful failure-body replay", async () => {
+  it("does not convert an unavailable success into a terminal failure receipt", async () => {
     const created = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
     const job = (await created.json()).jobs[0].id;
     const claimed = await claim(jobRequest({ ...claimInput(job), scan_generation: generation }));
     const attempt = (await claimed.json()).scan_attempt;
     const bundle = validBundle();
     bundle.metadata.scanner_build = build.toUpperCase();
-    const payload = { job_id: job, scan_generation: generation, scan_attempt: attempt, bundle };
-    expect((await callback(signedCallback(payload))).status).toBe(422);
-    const rejected = snapshot(current);
-    expect(rejected.jobs[0].status).toBe("failed");
-    expect(rejected.reports).toHaveLength(0);
-    expect((await callback(signedCallback(payload))).status).toBe(409);
-    expect((await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: attempt, error: "result rejected" }))).status).toBe(409);
-    expect(snapshot(current)).toEqual(rejected);
+    const running = snapshot(current);
+    const payload = { job_id: job, scan_generation: generation, scan_attempt: attempt, provider_request: providerRequest(), bundle };
+    expect((await callback(signedCallback(payload))).status).toBe(503);
+    expect(snapshot(current)).toEqual(running);
+    expect((await callback(signedCallback(payload))).status).toBe(503);
+    expect(snapshot(current)).toEqual(running);
   });
 
   it("keeps archive-only jobs and reports read-only with exact ACL; rejects an unknown callback as absent, not a fake failure acknowledgement", async () => {
@@ -706,6 +712,7 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect(legacyClaim).not.toHaveProperty("scan_generation");
     expect(legacyClaim).not.toHaveProperty("scan_attempt");
     expect((await callback(signedCallback({ job_id: job, scan_attempt: fixtureAttempt, error: "wrong mode" }))).status).toBe(409);
+    expect((await callback(signedCallback({ job_id: job, provider_request: providerRequest(), bundle: validBundle() }))).status).toBe(409);
     expect((await callback(signedCallback({ job_id: job, bundle: validBundle() }))).status).toBe(200);
     expect(count(current,"app_scan_reports")).toBe(1);
   });
