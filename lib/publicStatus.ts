@@ -316,14 +316,23 @@ function hasConfiguredNotificationChannel(stateJson: string | undefined): boolea
     if (!stateJson) return undefined;
     const state = JSON.parse(stateJson);
     if (!state || typeof state !== "object" || Array.isArray(state)) return undefined;
-    if (state.channels === undefined) return false;
     if (!Array.isArray(state.channels)) return undefined;
-    return state.channels.some(
-        (channel: unknown) => channel && typeof channel === "object"
-          && (channel as { enabled?: unknown }).enabled !== false
-          && typeof (channel as { target?: unknown }).target === "string"
-          && Boolean((channel as { target: string }).target.trim()),
-      );
+    // The workspace writer stores these channel kinds and a nonempty sealed
+    // target. Disabled records do not participate; malformed potentially
+    // enabled records cannot establish that the pipeline has no channels.
+    let uncertain = false;
+    for (const channel of state.channels) {
+      if (!channel || typeof channel !== "object" || Array.isArray(channel)) {
+        uncertain = true;
+        continue;
+      }
+      if (channel.enabled === false) continue;
+      if ((channel.enabled === true || channel.enabled === undefined)
+        && ["slack_webhook", "generic_webhook", "jira_cloud", "email_resend"].includes(channel.kind)
+        && typeof channel.target === "string" && channel.target.trim()) return true;
+      uncertain = true;
+    }
+    return uncertain ? undefined : false;
   } catch {
     return undefined;
   }
