@@ -43,17 +43,20 @@ function callbackExpectation(authenticatedCallback, claim, authority) {
       !object(payload.bundle) || !object(payload.bundle.metadata) ||
       payload.bundle.metadata.scanner_build !== claim.attempt.scanner_build) return null;
   const extensions = payload.bundle.extensions;
-  const entries = Array.isArray(extensions) ? extensions : object(extensions) ? Object.values(extensions) : [];
+  const slot = claim.provider_request;
+  // The current scanner emits an array. The web writer also accepts a map
+  // and preserves its key in compaction: never permit a contradictory key.
+  const entries = Array.isArray(extensions) ? extensions : object(extensions) &&
+    exact(extensions,[slot.extension_id]) ? [extensions[slot.extension_id]] : [];
   if (entries.length !== 1 || !object(entries[0])) return null;
   const detail = entries[0], identity = detail.artifact_identity;
-  const slot = claim.provider_request;
-  if (!object(identity) || typeof identity.extension_id !== "string" ||
-      identity.extension_id.toLowerCase() !== slot.extension_id || identity.version !== slot.version ||
-      !digest(identity.sha256) ||
-      (Object.hasOwn(detail,"extension_id") && (typeof detail.extension_id!=="string" || detail.extension_id.toLowerCase()!==slot.extension_id)) ||
+  if (!object(identity) || identity.extension_id !== slot.extension_id || identity.version !== slot.version ||
+      identity.registry !== slot.registry || identity.target_platform !== slot.target_platform || !digest(identity.sha256) ||
+      (Object.hasOwn(detail,"extension_id") && detail.extension_id!==slot.extension_id) ||
       (Object.hasOwn(detail,"version") && detail.version!==slot.version) ||
       (Object.hasOwn(detail,"artifact_sha256") && detail.artifact_sha256!==identity.sha256) ||
-      (Object.hasOwn(identity,"registry") && identity.registry!==slot.registry) ||
+      (Object.hasOwn(detail,"registry") && detail.registry!==slot.registry) ||
+      (Object.hasOwn(detail,"target_platform") && detail.target_platform!==slot.target_platform) ||
       (Object.hasOwn(detail,"source") && detail.source!==slot.registry)) return null;
   return {artifact_sha256:identity.sha256, callback_sha256:authenticatedCallback.body_sha256};
 }
