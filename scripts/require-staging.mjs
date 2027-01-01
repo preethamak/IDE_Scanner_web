@@ -62,5 +62,5 @@ export function requireStaging(api) {
   console.log(`Verified staging run ${run.id} for tree ${stage.tree}; main ${main.sha}; staging ${stage.sha}`);
 }
 if (import.meta.main) {
-  requireStaging(path => JSON.parse(execFileSync("gh", ["api", "repos/" + process.env.GITHUB_REPOSITORY + "/" + path], { encoding: "utf8" })));
+  requireStaging(path => JSON.parse(execFileSync("gh", ["api", "repos/" + process.env.GITHUB_REPOSITORY + "/" + path], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })));
 }
