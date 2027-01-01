@@ -196,6 +196,7 @@ function count(fixture: FixtureDb, table: "app_scan_jobs" | "app_scan_reports" |
 function snapshot(fixture: FixtureDb) {
   return {
     jobs: fixture.prepare("SELECT * FROM app_scan_jobs ORDER BY id").all(),
+    providerIdentities: fixture === current ? fixture.prepare("SELECT * FROM app_fresh_scan_job_identity ORDER BY job_id").all() : [],
     reports: fixture.prepare("SELECT * FROM app_scan_reports ORDER BY scan_id").all(),
     chunks: fixture.prepare("SELECT * FROM app_scan_report_chunks ORDER BY scan_id,chunk_index").all(),
     previews: fixture.prepare("SELECT * FROM app_scan_report_previews ORDER BY scan_id,path").all(),
@@ -207,6 +208,7 @@ let previousSnapshot: ReturnType<typeof snapshot>, legacySnapshot: ReturnType<ty
 beforeEach(() => {
   beforeNextBatch = undefined;
   current = db(); previous = db(); legacy = db();
+  current.exec(readFileSync(new URL("../d1/fresh-scan-generation/provider-job-identity-rehearsal.sql", import.meta.url), "utf8"));
   user(current, "member", "member-subject", memberToken);
   user(current, "other", "other-subject", otherToken);
   user(previous, "previous-member", "member-subject");
@@ -370,6 +372,49 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }))).status).toBe(204);
     expect(previousHandle.batch).not.toHaveBeenCalled();
     expect(legacyHandle.batch).not.toHaveBeenCalled();
+  });
+
+  it("admits independent provider/platform slots and claims their persisted identity, not a provider-less orphan", async () => {
+    const jobs = [canonicalJob, { ...canonicalJob, registry: "openvsx" }, { ...canonicalJob, target_platform: "linux-x64" }];
+    const pristine = snapshot(current);
+    for (const invalid of [{ ...canonicalJob, registry: undefined }, { ...canonicalJob, target_platform: undefined },
+      { ...canonicalJob, registry: "openvsx", target_platform: "linux-x64" }]) {
+      expect((await enqueue(jobRequest({ jobs: [canonicalJob, invalid], scan_generation: generation }))).status).toBe(400);
+    }
+    expect(snapshot(current)).toEqual(pristine);
+    const created = await enqueue(jobRequest({ jobs, scan_generation: generation }));
+    expect(created.status).toBe(200);
+    const rows = (await created.json()).jobs;
+    expect(new Set(rows.map((row: { id: string }) => row.id)).size).toBe(3);
+    expect(snapshot(current).providerIdentities).toHaveLength(3);
+    const replay = await enqueue(jobRequest({ jobs, scan_generation: generation }));
+    expect(replay.status).toBe(200);
+    expect((await replay.json()).jobs.map((row: { id: string }) => row.id)).toEqual(rows.map((row: { id: string }) => row.id));
+    const orphan = "cccccccc-2222-4222-8222-cccccccccccc";
+    current.prepare("INSERT INTO app_scan_jobs(id,extension_id,version,scan_purpose,status,expected_scanner_build,target_platform,created_at,updated_at) VALUES(?,?,?,'public_intelligence','queued',?,?,?,?)")
+      .run(orphan,"fixture.extra","1.0.0",build,"universal",ts,ts);
+    expect((await claim(jobRequest({ ...claimInput(orphan), scan_generation: generation }))).status).toBe(204);
+    const automatic = await claim(jobRequest({ ...claimInput(), scan_generation: generation }));
+    expect(automatic.status).toBe(200);
+    const selected = await automatic.json();
+    const autoIndex = rows.findIndex((row: { id: string }) => row.id === selected.id);
+    expect(autoIndex).toBeGreaterThanOrEqual(0);
+    expect(selected).toMatchObject({ registry: jobs[autoIndex].registry, target_platform: jobs[autoIndex].target_platform });
+    for (let i = 0; i < jobs.length; i++) {
+      if (i === autoIndex) continue;
+      const claimed = await claim(jobRequest({ ...claimInput(rows[i].id), scan_generation: generation }));
+      expect(claimed.status).toBe(200);
+      expect(await claimed.json()).toMatchObject({ id: rows[i].id, registry: jobs[i].registry, target_platform: jobs[i].target_platform, extension_id: extension });
+    }
+    expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }))).status).toBe(204);
+    expect(current.prepare("SELECT status FROM app_scan_jobs WHERE id=?").get(orphan)).toMatchObject({ status: "queued" });
+  });
+
+  it("rolls back the parent and earlier sidecars if a later sidecar write fails", async () => {
+    const before = snapshot(current);
+    current.exec("CREATE TRIGGER fixture_abort_sidecar BEFORE INSERT ON app_fresh_scan_job_identity WHEN NEW.registry='openvsx' BEGIN SELECT RAISE(ABORT,'synthetic sidecar failure'); END;");
+    expect((await enqueue(jobRequest({ jobs: [canonicalJob, { ...canonicalJob, registry: "openvsx" }], scan_generation: generation }))).status).toBe(503);
+    expect(snapshot(current)).toEqual(before);
   });
 
   it("fails closed on absent or ambiguous catalog identity without hydrating a report", async () => {

@@ -31,6 +31,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Provide between 1 and 50 canonical scan jobs." }, { status: 400 });
   }
 
+  if (freshScanGenerationRequested() && payload.jobs.some(job => !job || typeof job !== "object" || Array.isArray(job) ||
+    (job.registry !== "vs-marketplace" && job.registry !== "openvsx") ||
+    typeof job.target_platform !== "string" || !targetPlatformPattern.test(job.target_platform) ||
+    (job.registry === "openvsx" && job.target_platform !== "universal")))
+    return NextResponse.json({ error: "Fresh jobs require an explicit registry and platform." }, { status: 400 });
   const jobs = payload.jobs.map(normalizeJob);
   if (jobs.some((job) => !job)) return NextResponse.json({ error: "One or more scan jobs are invalid." }, { status: 400 });
   const normalized = jobs as Array<{ extension_id: string; version: string; scan_purpose: "benchmark" | "public_intelligence"; registry: "vs-marketplace" | "openvsx"; scanner_build: string; target_platform: string }>;
