@@ -149,6 +149,19 @@ describe("testui deployment", () => {
     expect(() => requireStaging(invalidMain)).toThrow("Only the current main commit may deploy.");
     expect(invalidMain).not.toHaveBeenCalledWith(latestEndpoint);
   });
+  it("rejects an otherwise valid SHA with a terminal newline, even if API and trigger agree", () => {
+    const suffixed = mainSha + String.fromCharCode(10);
+    const coincident = gateFixture({ "commits/main": { sha: suffixed, commit: { tree: { sha: treeSha } } } });
+    vi.stubEnv("GITHUB_SHA", suffixed);
+    expect(() => requireStaging(coincident)).toThrow("trigger unavailable; main unavailable");
+    const badTree = gateFixture({
+      "commits/main": { sha: mainSha, commit: { tree: { sha: treeSha + String.fromCharCode(10) } } },
+      "commits/staging": { sha: stageSha, commit: { tree: { sha: treeSha + String.fromCharCode(10) } } },
+    });
+    expect(() => requireStaging(badTree)).toThrow("The contents of main differ from staging.");
+    const badRun = gateFixture({ [latestEndpoint]: { workflow_runs: [{ ...successfulRun, head_sha: stageSha + String.fromCharCode(10) }] } });
+    expect(() => requireStaging(badRun)).toThrow("head unavailable");
+  });
   it("does not interpolate untrusted run IDs, branch names, statuses or API error bodies", () => {
     const raw = String.fromCharCode(10) + "::error::private-token-fixture";
     const api = gateFixture({ [latestEndpoint]: { workflow_runs: [{ id: raw, head_sha: raw, head_branch: raw, status: raw, conclusion: raw }] } });
