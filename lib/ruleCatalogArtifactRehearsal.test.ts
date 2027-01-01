@@ -454,3 +454,39 @@ describe("inactive lifecycle with actual sealed publication fixture", () => {
       { ...target(sealed), revision: Number.MAX_SAFE_INTEGER })).toBeNull();
   });
 });
+
+describe("lifecycle runtime boundary", () => {
+  it("rejects invalid digest length and casing before any artifact fetch", async () => {
+    const sealed = seal();
+    for (const invalid of [sealed.proposedPointer.rules_artifact_sha256 + "\n", "A".repeat(64), "a".repeat(63)]) {
+      const state = { revision: 7, status: "active", memberIntegrity: "immutable-and-available",
+        activeRelease: { ...activeRow(sealed), rules_artifact_sha256: invalid } };
+      let reads = 0;
+      expect(await readCurrentRuleCatalogRehearsal({
+        readControl: async () => state, readArtifact: async () => { reads++; return sealed.bytes; },
+      })).toBeNull();
+      expect(reads).toBe(0);
+      expect(proposeRuleCatalogRetirement(state, { revision: 7, artifactSha256: invalid,
+        releaseId: sealed.proposedPointer.id, reason: "retention" })).toBeNull();
+    }
+  });
+
+  it("fails closed on malformed runtime retirement inputs and unauthorized readback flags", () => {
+    const sealed = seal();
+    const state = { revision: 7, status: "active", activeRelease: activeRow(sealed) };
+    const target = { revision: 7, artifactSha256: sealed.proposedPointer.rules_artifact_sha256,
+      releaseId: sealed.proposedPointer.id, reason: "withdrawal" };
+    const proposal = proposeRuleCatalogRetirement(state, target)!;
+    expect(proposeRuleCatalogRetirement(state, null)).toBeNull();
+    expect(proposeRuleCatalogRetirement(null, target)).toBeNull();
+    expect(proposeRuleCatalogRetirement(state, { get revision() { throw new Error("invalid"); } })).toBeNull();
+    for (const invalid of [null, {}, { ...proposal, next: null }, { ...proposal, mutationAuthorized: true },
+      { ...proposal, mutationAuthorized: undefined }, { ...proposal, next: { ...proposal.next, mutationAuthorized: true } },
+      { get next() { throw new Error("invalid"); } }]) {
+      expect(matchesRetiredRuleCatalogReadback(invalid, proposal.next)).toBe(false);
+    }
+    expect(matchesRetiredRuleCatalogReadback(proposal, { ...proposal.next, mutationAuthorized: true })).toBe(false);
+    expect(matchesRetiredRuleCatalogReadback(proposal, { ...proposal.next, get revision() { throw new Error("invalid"); } })).toBe(false);
+    expect(matchesRetiredRuleCatalogReadback(proposal, proposal.next)).toBe(true);
+  });
+});
