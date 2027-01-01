@@ -51,3 +51,36 @@ repository's own scheduled workflow are not stopped by this web code.
 An approved, generation-aware and attempt-aware scanner, isolated dispatch
 credentials, exact artifact/provider provenance, physical DB identity,
 queue drain, and operator-approved hosted rehearsal remain activation gates.
+
+
+## Ten-job admission and terminal rehearsal (SQLite only)
+
+The actual route fixture now queues ten distinct synthetic extension IDs, checks
+the returned identities and exact duplicate admission **before any claims**, then
+claims by explicit job ID and runner attempt. Eight synthetic successful reports
+and two intentionally failed jobs are settled; exact callback retries must not
+write any second result, and the wrong runner attempt must not mutate current
+storage. There is no attested membership or publication. The fixture forbids all
+network calls, compatibility-provider fallback and old scanner dispatch, and
+checks both historical databases remain unchanged and read-only.
+
+The fixture also deliberately aborts the sixth insert in a ten-job admission.
+The current route can return 503 after five rows have already persisted. A
+generation-aware hosted dispatcher MUST stop on any uncertain admission or
+receipt, inspect exact durable job identities in that isolated writer, and
+reconcile before any retry. A failed HTTP response is not proof that nothing was
+queued. Blind replay after terminal completion can create a second job; the
+sequential duplicate case above is only for already queued canonical jobs.
+
+This is not a hosted measurement, global admission quota, atomic batch enqueue,
+authorization to set the fresh flag, or evidence of acquired provider bytes.
+Before an operator approves any real run, verify the current/previous/legacy,
+registry and agent physical identities (not just handle inequality), isolated
+runner and callback credentials, no old scanner/production dispatch path, exact
+released scanner identity with provider-bound acquisition, and a reconciled
+empty pilot queue. Admit only the approved cohort, cap attempted jobs to ten
+across retries, and stop on storage, stale attempt, unsupported identity, or
+unconfirmed terminal receipt. Disable the isolated dispatch and leave the
+previous/legacy read-only; preserve unsettled rows for reconciliation rather
+than auto-delete or repointing production. No remote operation is supplied
+or authorized by this test.
