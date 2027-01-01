@@ -311,7 +311,7 @@ async function fetchCloudflarePublicStatus(
   });
 }
 
-function hasConfiguredNotificationChannel(stateJson: string | undefined): boolean {
+function hasConfiguredNotificationChannel(stateJson: string | undefined): boolean | undefined {
   try {
     if (!stateJson) return undefined;
     const state = JSON.parse(stateJson);
