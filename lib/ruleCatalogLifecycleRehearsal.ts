@@ -39,7 +39,10 @@ function revision(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 function digest(value: unknown): value is string {
-  return typeof value === "string" && SHA256.test(value);
+  return typeof value === "string" && value.length === 64 && SHA256.test(value);
+}
+function retirementReason(value: unknown): value is RetirementReason {
+  return typeof value === "string" && reasons.has(value as RetirementReason);
 }
 function activeSnapshot(value: unknown): ActiveSnapshot | null {
   const state = record(value);
@@ -96,17 +99,16 @@ export async function readCurrentRuleCatalogRehearsal(adapter: {
  * damaged release still needs retirement. A malformed or stale pointer is
  * not permission to retire something else. No state is written.
  */
-export function proposeRuleCatalogRetirement(current: unknown, target: {
-  revision: number; releaseId: string; artifactSha256: string; reason: RetirementReason;
-}): RetirementProposal | null {
+export function proposeRuleCatalogRetirement(current: unknown, requestedTarget: unknown): RetirementProposal | null {
   const state = record(current);
+  const target = record(requestedTarget);
   const active = record(state?.activeRelease);
-  if (!state || state.status !== "active" || !revision(state.revision)
+  if (!target || !state || state.status !== "active" || !revision(state.revision)
     || state.revision >= Number.MAX_SAFE_INTEGER || state.revision !== target.revision
     || !active || active.active !== 1 || !canonicalId(target.releaseId)
     || !digest(target.artifactSha256) || active.id !== target.releaseId
     || active.rules_artifact_sha256 !== target.artifactSha256
-    || !reasons.has(target.reason)) return null;
+    || !retirementReason(target.reason)) return null;
   return {
     expectedRevision: state.revision,
     next: { revision: state.revision + 1, status: "retired", activeRelease: null,
@@ -122,13 +124,15 @@ export function proposeRuleCatalogRetirement(current: unknown, target: {
  * unrelated snapshot; on turnover, abort and reconcile persisted tombstones.
  * No actual writer permission is conferred by this result.
  */
-export function matchesRetiredRuleCatalogReadback(proposal: RetirementProposal, authoritative: unknown): boolean {
+export function matchesRetiredRuleCatalogReadback(value: unknown, authoritative: unknown): boolean {
   const state = record(authoritative);
-  const next = proposal.next;
-  return !!state && revision(proposal.expectedRevision) && revision(next.revision)
+  const proposal = record(value);
+  const next = record(proposal?.next);
+  return !!state && !!proposal && !!next && proposal.mutationAuthorized === false
+    && revision(proposal.expectedRevision) && revision(next.revision)
     && next.revision === proposal.expectedRevision + 1
     && next.activeRelease === null && next.status === "retired"
-    && canonicalId(next.retiredReleaseId) && digest(next.retiredArtifactSha256) && reasons.has(next.reason)
+    && canonicalId(next.retiredReleaseId) && digest(next.retiredArtifactSha256) && retirementReason(next.reason)
     && state.revision === next.revision && state.status === "retired" && state.activeRelease === null
     && state.retiredReleaseId === next.retiredReleaseId && state.retiredArtifactSha256 === next.retiredArtifactSha256
     && state.reason === next.reason;
