@@ -279,8 +279,8 @@ async function fetchCloudflarePublicStatus(
   const [refresh, scans, deliveries, teams] = await Promise.all([
     refreshPromise.catch(() => null),
     scansPromise.catch((error) => { if (isD1ReadLimit(error)) throw error; return ({ results: [] as Array<{ status?: string; error?: string | null }> }); }),
-    deliveriesPromise.catch((error) => { if (isD1ReadLimit(error)) throw error; return ({ results: [] as Array<{ status?: string }> }); }),
-    teamsPromise.catch((error) => { if (isD1ReadLimit(error)) throw error; return ({ results: [] as Array<{ state_json?: string }> }); }),
+    deliveriesPromise.catch((error) => { if (isD1ReadLimit(error)) throw error; return null; }),
+    teamsPromise.catch((error) => { if (isD1ReadLimit(error)) throw error; return null; }),
   ]);
 
   // Dispatch failures are represented by Deep Scan health. They are not
@@ -290,33 +290,42 @@ async function fetchCloudflarePublicStatus(
     (row) => !String(row.error || "").toLowerCase().includes("dispatch failed"),
   );
   const scanFailures = analyzedScans.filter((row) => row.status === "failed").length;
-  const deliveryRows = deliveries?.results || [];
+  const deliveryRows = deliveries?.results;
+  // A failed query is not an empty, successfully observed notification pipeline.
+  const configuredChannels = teams?.results?.map((row) => hasConfiguredNotificationChannel(row.state_json));
+  const notificationConfigured = !deliveryRows || !configuredChannels
+    ? undefined
+    : configuredChannels.includes(true)
+      ? true
+      : configuredChannels.includes(undefined) ? undefined : false;
   return evaluatePublicStatus({
     runner,
     databaseReachable: true,
     newestRegistryRefresh: refresh?.generated_at ? String(refresh.generated_at) : null,
     scanFailureRate: ratio(scanFailures, analyzedScans.length),
-    notificationFailureRate: ratio(
-      deliveryRows.filter((row) => row.status === "failed" || row.status === "dead_letter").length,
-      deliveryRows.length,
-    ),
-    notificationConfigured: Boolean(teams?.results?.some((row) => hasConfiguredNotificationChannel(row.state_json))),
+    notificationFailureRate: deliveryRows
+      ? ratio(deliveryRows.filter((row) => row.status === "failed" || row.status === "dead_letter").length, deliveryRows.length)
+      : null,
+    notificationConfigured,
     incidents: [],
   });
 }
 
 function hasConfiguredNotificationChannel(stateJson: string | undefined): boolean {
   try {
-    const state = JSON.parse(stateJson || "{}");
-    return Array.isArray(state?.channels)
-      && state.channels.some(
+    if (!stateJson) return undefined;
+    const state = JSON.parse(stateJson);
+    if (!state || typeof state !== "object" || Array.isArray(state)) return undefined;
+    if (state.channels === undefined) return false;
+    if (!Array.isArray(state.channels)) return undefined;
+    return state.channels.some(
         (channel: unknown) => channel && typeof channel === "object"
           && (channel as { enabled?: unknown }).enabled !== false
           && typeof (channel as { target?: unknown }).target === "string"
           && Boolean((channel as { target: string }).target.trim()),
       );
   } catch {
-    return false;
+    return undefined;
   }
 }
 
