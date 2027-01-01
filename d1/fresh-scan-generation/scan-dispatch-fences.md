@@ -19,7 +19,9 @@ legacy scanner; multi-scan recovery/admission could also reach
 any scan query, recovery or reservation, including if a current binding is
 missing and a caller supplies the legacy registry fallback. Standalone
 ordinary cron, batch admission, batch recovery and batch dispatch entry
-points have the same early guard. The Next batch-admission adapter forwards
+points have the same early guard. The entire Worker scheduled handler also
+returns before selecting any binding on a fresh request, including daily
+maintenance. The Next batch-admission adapter forwards
 the mode. Worker env has precedence over the process fallback, matching
 the existing runtime flag resolution. The only opt-in value is the exact
 string `"1"`; disabled mode remains the legacy protocol.
@@ -32,11 +34,12 @@ previous, legacy and registry isolation (including missing-current
 fallback), invalid simultaneous multi-scan flag, exact legacy dispatch
 body, and direct scan-maintenance entry points. Notification delivery,
 scheduled posts, admin health, analytics retention and badge reconciliation
-keep their existing invocation order, bindings and error handling; they are
-mocked separately in the tests. This change is only a scan-dispatch fence.
-It does not establish that those other scheduled services are safe to run
-under a new physical generation topology. Their binding ownership and
-authorization require separate review before activation.
+are all quarantined in fresh mode, with no binding selection, service calls
+or external sends. Their physical binding ownership and destinations have
+not been independently rehearsed/authorized. In disabled legacy mode those
+services retain their existing invocation order, bindings and error handling;
+their side effects are mocked in the fixture. Restoring any scheduled service
+in a fresh generation requires a separate authorized ownership/routing review.
 
 ```sh
 npx vitest run lib/cloudflareWorkerSchedule.test.ts lib/cloudflareScheduledScan.test.ts lib/multiScan/dispatch.test.ts lib/multiScan/recovery.test.ts lib/multiScan/coordinator.test.ts
