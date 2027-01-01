@@ -151,8 +151,11 @@ export async function POST(request: Request) {
         freshAdmissionPending = false;
       }
       if (payload.error !== undefined) {
-        if (fence) await failCloudflareScan(payload.job_id, String(payload.error), fence);
-        else await failCloudflareScan(payload.job_id, String(payload.error));
+        if (fence) {
+          await failCloudflareScan(payload.job_id, String(payload.error), fence);
+          return NextResponse.json({ status: "failed" });
+        }
+        await failCloudflareScan(payload.job_id, String(payload.error));
         return finishBatch(payload.job_id, NextResponse.json({ status: "failed" }));
       }
       const scanId = fence
@@ -160,6 +163,7 @@ export async function POST(request: Request) {
         : payload.prepared_report_objects === undefined
           ? await saveCloudflareScanResult(payload.job_id, payload.bundle as Record<string, unknown>)
           : await saveCloudflareScanResult(payload.job_id, payload.bundle as Record<string, unknown>, payload.prepared_report_objects);
+      if (fence) return NextResponse.json({ scan_id: scanId });
       return finishBatch(payload.job_id, NextResponse.json({ scan_id: scanId }), "result_saved");
     }
     const db = serviceDb();
@@ -227,7 +231,8 @@ export async function POST(request: Request) {
         if (storageFailure) return storageFailure;
         return NextResponse.json({ error: "Scan rejection could not be recorded." }, { status: 503, headers: { "Retry-After": "2" } });
       }
-      return finishBatch(callbackJobId, NextResponse.json({ error: detail.slice(0, 2000) }, { status: 422 }));
+      const rejected = NextResponse.json({ error: detail.slice(0, 2000) }, { status: 422 });
+      return fence ? rejected : finishBatch(callbackJobId, rejected);
     }
     if (receiptId) {
       const db = serviceDb();
