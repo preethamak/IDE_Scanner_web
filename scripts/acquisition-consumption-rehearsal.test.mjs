@@ -142,6 +142,18 @@ describe("inactive one-use acquisition receipt and digest readback", () => {
     addJob(job2,"openvsx","universal",{sidecar:false});
     expect(()=>claim(job2,"openvsx","universal")).toThrow(/claim mismatch/);
   });
+  it("rejects an unconsumed old receipt even if parent state rewinds after a newer recorded claim",()=>{
+    const {args}=fixture();
+    db.prepare("UPDATE app_scan_jobs SET attempt_count=3 WHERE id=?").run(job1);
+    claim(job1,"vs-marketplace","linux-x64",iso(3),3);
+    db.prepare("UPDATE app_scan_jobs SET attempt_count=2 WHERE id=?").run(job1);
+    rejected(args,"claim-mismatch");
+  });
+  it("fails closed if foreign-key enforcement is disabled",()=>{
+    const {args}=fixture();
+    db.exec("PRAGMA foreign_keys=OFF");
+    rejected(args,"storage-unavailable");
+  });
   it("refuses an already stored report even if the job still appears running",()=>{
     const {args}=fixture();
     db.prepare("INSERT INTO app_scan_reports VALUES(?,?,?,?,?,?,?)").run("existing",job1,"fixture.publisher","1.0.0",args.input.binding.artifact_sha256,"{}",iso(3));
