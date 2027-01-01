@@ -1,5 +1,8 @@
+import { freshScanDispatchBlocked } from "./freshScanDispatchGuard";
 import type { PrivateDatabase } from "@/lib/cloudflarePrivate";
 import { dispatchGithubDeepScan } from "@/lib/cloudflareGithubDispatch";
+import { classifyD1ScanQueueError } from "./d1ScanQueueError";
+import { recoverBatchScans } from "./multiScan/recovery";
 
 type Row = Record<string, unknown>;
 type SchedulerEnvironment = Record<string, unknown>;
@@ -7,7 +10,7 @@ type SchedulerEnvironment = Record<string, unknown>;
 export type ScheduledScanResult = {
   dispatched: boolean;
   job_id?: string;
-  reason: "idle" | "recently_dispatched" | "dispatched" | "not_configured" | "github_unavailable";
+  reason: "idle" | "recently_dispatched" | "dispatched" | "not_configured" | "github_unavailable" | "fresh_generation_unavailable";
 };
 
 /**
@@ -19,6 +22,9 @@ export async function dispatchQueuedCloudflareScan(
   db: PrivateDatabase,
   now = new Date(),
 ): Promise<ScheduledScanResult> {
+  // Cron bypasses Next runtime context. Never reserve work for the old
+  // pinned scanner when a fresh generation is requested, even if invalid.
+  if (freshScanDispatchBlocked(env)) return { dispatched: false, reason: "fresh_generation_unavailable" };
   const token = stringValue(env.GITHUB_ACTIONS_TOKEN);
   if (!token) return { dispatched: false, reason: "not_configured" };
 
@@ -69,6 +75,29 @@ export async function dispatchQueuedCloudflareScan(
     .bind(timestamp, timestamp, String(job.id))
     .run();
   return { dispatched: true, job_id: String(job.id), reason: "dispatched" };
+}
+
+/** Actual Cloudflare five-minute scan-maintenance entry point. The fresh
+ * protocol has no approved dispatch/lease recovery counterpart yet. Keep both
+ * paths off before touching even an accidentally supplied fallback binding. */
+export async function runScheduledScanMaintenance(
+  env: SchedulerEnvironment,
+  db: PrivateDatabase,
+  scheduledTime: Date,
+): Promise<void> {
+  if (freshScanDispatchBlocked(env)) return;
+  if (env.MULTI_SCAN_ENABLED === "true") {
+    try {
+      await recoverBatchScans(db, env, scheduledTime);
+    } catch {
+      console.error("[scheduled-multi-scan] recovery failed");
+    }
+  }
+  try {
+    await dispatchQueuedCloudflareScan(env, db);
+  } catch (error) {
+    console.error("[scheduled-deep-scan] dispatch failed: " + classifyD1ScanQueueError(error));
+  }
 }
 
 function stringValue(value: unknown): string {
