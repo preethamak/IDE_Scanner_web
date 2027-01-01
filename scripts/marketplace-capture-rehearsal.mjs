@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 // authorize storage, or accept any scanner-provided "original" boolean.
 const QUERY_URL = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery?api-version=7.1-preview.1";
 const VSIX = "Microsoft.VisualStudio.Services.VSIXPackage";
-const DOMAIN = "abscissa:offline-marketplace-capture:v1\n";
+export const MARKETPLACE_CAPTURE_DOMAIN = "abscissa:offline-marketplace-capture:v1\n";
 const MAX_METADATA = 2 * 1024 * 1024;
 const MAX_ARTIFACT = 512 * 1024 * 1024;
 const MAX_AGE_MS = 15 * 60 * 1000;
@@ -51,8 +51,8 @@ export function marketplaceRehearsalQuery(providerRequest) {
 // JSON.parse validates grammar, then a bounded lexical pass rejects duplicate
 // object members (including escaped spellings) and excessively deep input.
 // Otherwise different parsers can disagree about the selected listing/slot.
-function parseUniqueJson(bytes) {
-  if (!Buffer.isBuffer(bytes) || bytes.length < 1 || bytes.length > MAX_METADATA) throw new Error("metadata-size");
+export function parseUniqueCapturedJson(bytes, maxBytes=MAX_METADATA) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 1 || bytes.length > maxBytes) throw new Error("metadata-size");
   const raw = new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
   const parsed = JSON.parse(raw);
   const stack = [];
@@ -160,8 +160,8 @@ export function rehearseMarketplaceCapture({providerRequest, expectedArtifact, b
     const metadataTypes=["application/json","application/json; charset=utf-8","application/json; charset=UTF-8"];
     if (!captureMatches(before,query.method,query.url,query.body,MAX_METADATA,metadataTypes) ||
         !captureMatches(after,query.method,query.url,query.body,MAX_METADATA,metadataTypes)) return failure("metadata-transport-mismatch");
-    const selected=selectSlot(parseUniqueJson(before.body),slot);
-    const checked=selectSlot(parseUniqueJson(after.body),slot);
+    const selected=selectSlot(parseUniqueCapturedJson(before.body),slot);
+    const checked=selectSlot(parseUniqueCapturedJson(after.body),slot);
     if (!selected || !checked) return failure("listing-slot-unresolved");
     if (JSON.stringify(selected)!==JSON.stringify(checked)) return failure("listing-slot-changed");
     if (!captureMatches(download,"GET",selected.download_url,null,MAX_ARTIFACT,
@@ -182,7 +182,7 @@ export function rehearseMarketplaceCapture({providerRequest, expectedArtifact, b
       download_started_at:download.started_at,download_completed_at:download.completed_at,
       after_started_at:after.started_at,observed_at:after.completed_at};
     return {matched:true,reason:"matched-capture",integrityEvidence,
-      registry_integrity_sha256:sha256(DOMAIN+JSON.stringify(integrityEvidence)),
+      registry_integrity_sha256:sha256(MARKETPLACE_CAPTURE_DOMAIN+JSON.stringify(integrityEvidence)),
       provenanceVerified:false,activationAuthorized:false};
   } catch {
     return failure("invalid-capture");
