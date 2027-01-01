@@ -1106,14 +1106,7 @@ export default function TeamWorkspace(
                   : monitoringHealth
               }
               overdue={sampleMode ? 1 : overdue}
-              failed={
-                failedDeliveries +
-                (sampleMode
-                  ? 0
-                  : monitoringHealth.status === "degraded"
-                    ? 1
-                    : 0)
-              }
+              failed={sampleMode ? 0 : failedDeliveries}
               loading={dataState !== "ready"}
               sampleMode={sampleMode}
               onSample={setSampleMode}
