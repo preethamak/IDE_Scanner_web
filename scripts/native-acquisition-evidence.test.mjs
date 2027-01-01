@@ -15,7 +15,7 @@ function fixture(platform="linux-x64", encoding="identity") {
   const claim={scan_generation:"00000000-0000-4000-8000-000000000001",job_id:"00000000-0000-4000-8000-000000000002",
     provider_request,attempt,claimed_at:iso(0)};
   const bytes=Buffer.from("synthetic, NOT a valid VSIX");
-  const identity={extension_id:provider_request.extension_id,version:provider_request.version,sha256:sha(bytes),registry:"vs-marketplace",
+  const identity={extension_id:provider_request.extension_id,version:provider_request.version,sha256:sha(bytes),registry:"vs-marketplace",target_platform:platform,
     original_registry_artifact:true,preserved:true};
   const payload={job_id:claim.job_id,scan_generation:claim.scan_generation,scan_attempt:attempt,provider_request,
     bundle:{metadata:{scanner_build:attempt.scanner_build},extensions:[{artifact_identity:identity,source:"vs-marketplace"}]}};
@@ -113,11 +113,31 @@ describe("inactive native provider capture to receipt adapter",()=>{
     ["detail identity",p=>p.bundle.extensions[0].extension_id="fixture.other"],
     ["conflicting digest",p=>p.bundle.extensions[0].artifact_sha256="b".repeat(64)],
     ["different registry",p=>p.bundle.extensions[0].artifact_identity.registry="openvsx"],
+    ["missing identity registry",p=>delete p.bundle.extensions[0].artifact_identity.registry],
+    ["different identity platform",p=>p.bundle.extensions[0].artifact_identity.target_platform="win32-x64"],
+    ["missing identity platform",p=>delete p.bundle.extensions[0].artifact_identity.target_platform],
+    ["conflicting outer platform",p=>p.bundle.extensions[0].target_platform="darwin-x64"],
+    ["conflicting outer registry",p=>p.bundle.extensions[0].registry="openvsx"],
+    ["conflicting map identity",p=>p.bundle.extensions={"fixture.other":p.bundle.extensions[0]}],
+    ["noncanonical identity case",p=>p.bundle.extensions[0].artifact_identity.extension_id="Fixture.Sample"],
+    ["noncanonical map key",p=>p.bundle.extensions={"Fixture.Sample":p.bundle.extensions[0]}],
     ["prepared report objects",p=>p.prepared_report_objects={}],
     ["self-asserted provenance",p=>p.provider_provenance_verified=true]
   ]) it("rejects authenticated callback with "+label,()=>{
     const {input,payload,wire,receipt,envelope}=fixture();mutate(payload);input.authenticatedCallback=wire();
     receipt.binding.callback_sha256=input.authenticatedCallback.body_sha256;input.envelope=envelope();
+    check(input,"callback-binding-mismatch");
+  });
+  it("accepts exact map key only as structurally receipt-bound; no provenance",()=>{
+    const {input,payload,wire,receipt,envelope}=fixture();
+    payload.bundle.extensions={"fixture.sample":payload.bundle.extensions[0]};
+    input.authenticatedCallback=wire();receipt.binding.callback_sha256=input.authenticatedCallback.body_sha256;input.envelope=envelope();
+    check(input,"provider-provenance-unverified",true);
+  });
+  it("does not reinterpret legacy empty target platform as the explicit fresh universal slot",()=>{
+    const {input,payload,wire,receipt,envelope}=fixture("universal");
+    payload.bundle.extensions[0].artifact_identity.target_platform="";
+    input.authenticatedCallback=wire();receipt.binding.callback_sha256=input.authenticatedCallback.body_sha256;input.envelope=envelope();
     check(input,"callback-binding-mismatch");
   });
   it("rejects duplicate authenticated JSON keys rather than using last-wins interpretation",()=>{
