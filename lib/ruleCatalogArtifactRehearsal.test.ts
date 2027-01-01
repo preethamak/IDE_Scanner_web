@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { catalogFromCloudflareReleaseMember } from "./rules";
 import { beginRuleCatalogRehearsal, verifyRuleCatalogRehearsal, MAX_RULE_CATALOG_ARTIFACT_BYTES, MAX_HYDRATED_REPORT_BYTES, MAX_HYDRATED_BATCH_BYTES } from "./ruleCatalogArtifactRehearsal";
 
+import { readCurrentRuleCatalogRehearsal, proposeRuleCatalogRetirement, matchesRetiredRuleCatalogReadback } from "./ruleCatalogLifecycleRehearsal";
+
 const build = "a".repeat(40);
 const policy = "policy-1";
 const ruleset = "rules-1";
@@ -345,5 +347,146 @@ describe("offline immutable rule catalog producer and reader", () => {
     const extraBytes = encode(extra);
     expect(verifyRuleCatalogRehearsal(extraBytes, { ...activeRow(sealed), rules_artifact_sha256: hash(extraBytes) })).toBeNull();
     expect(verifyRuleCatalogRehearsal(Buffer.alloc(MAX_RULE_CATALOG_ARTIFACT_BYTES + 1), activeRow(sealed))).toBeNull();
+  });
+});
+
+describe("inactive lifecycle with actual sealed publication fixture", () => {
+  const control = (sealed: Sealed) => ({ revision: 7, status: "active",
+    memberIntegrity: "immutable-and-available", activeRelease: activeRow(sealed) });
+  const target = (sealed: Sealed) => ({ revision: 7, releaseId: sealed.proposedPointer.id,
+    artifactSha256: sealed.proposedPointer.rules_artifact_sha256, reason: "correction" as const });
+
+  it("loads exactly the active digest with a byte bound, verifies and rechecks the authority", async () => {
+    const sealed = seal();
+    const state = control(sealed);
+    const calls: unknown[] = [];
+    const result = await readCurrentRuleCatalogRehearsal({
+      readControl: async () => { calls.push("read"); return state; },
+      readArtifact: async (digest, limit) => { calls.push([digest, limit]); return sealed.bytes; },
+    });
+    expect(calls).toEqual(["read", [sealed.proposedPointer.rules_artifact_sha256, MAX_RULE_CATALOG_ARTIFACT_BYTES], "read"]);
+    expect(result).toEqual(verifyRuleCatalogRehearsal(sealed.bytes, state.activeRelease));
+  });
+
+  it.each([null, "retired", "unverified", "integrity-loss"])("does not fetch an object when authority is unavailable: %s", async status => {
+    const sealed = seal();
+    const state = control(sealed);
+    let fetched = 0;
+    const result = await readCurrentRuleCatalogRehearsal({
+      readControl: async () => status === null ? null : status === "retired" ? { ...state, status } : { ...state, memberIntegrity: status },
+      readArtifact: async () => { fetched++; return sealed.bytes; },
+    });
+    expect(result).toBeNull();
+    expect(fetched).toBe(0);
+  });
+
+  it.each(["missing", "oversized", "corrupt", "throw"])("has no fallback for a %s artifact", async mode => {
+    const sealed = seal();
+    let reads = 0;
+    const result = await readCurrentRuleCatalogRehearsal({
+      readControl: async () => { reads++; return control(sealed); },
+      readArtifact: async () => {
+        if (mode === "throw") throw new Error("lost storage");
+        if (mode === "missing") return null;
+        if (mode === "oversized") return Buffer.alloc(MAX_RULE_CATALOG_ARTIFACT_BYTES + 1);
+        return Buffer.from("corrupt");
+      },
+    });
+    expect(result).toBeNull();
+    expect(reads).toBe(1);
+  });
+
+  it.each(["revision", "retirement", "reactivation", "member-integrity", "manifest", "authority-loss"])(
+    "rejects in-flight %s even after reading valid original bytes", async mode => {
+      const sealed = seal();
+      const state = control(sealed);
+      let second: unknown = state;
+      if (mode === "revision") second = { ...state, revision: 8 };
+      if (mode === "retirement") second = proposeRuleCatalogRetirement(state, target(sealed))?.next;
+      if (mode === "reactivation") second = { ...state, activeRelease: { ...state.activeRelease, activated_at: "2027-01-01T00:00:00.000Z" } };
+      if (mode === "member-integrity") second = { ...state, memberIntegrity: "integrity-loss" };
+      if (mode === "manifest") second = { ...state, activeRelease: { ...state.activeRelease, validation_manifest_sha256: "e".repeat(64) } };
+      if (mode === "authority-loss") second = null;
+      let reads = 0;
+      expect(await readCurrentRuleCatalogRehearsal({
+        readControl: async () => ++reads === 1 ? state : second,
+        readArtifact: async () => sealed.bytes,
+      })).toBeNull();
+      expect(reads).toBe(2);
+    },
+  );
+
+  it("captures initial snapshot before a mutable authority object is changed during artifact read", async () => {
+    const sealed = seal();
+    const state = control(sealed);
+    expect(await readCurrentRuleCatalogRehearsal({
+      readControl: async () => state,
+      readArtifact: async () => { state.activeRelease.activated_at = "2027-01-01T00:00:00.000Z"; return sealed.bytes; },
+    })).toBeNull();
+  });
+
+  it("proposes exact CAS retirement despite known integrity loss, but requires separate readback", () => {
+    const sealed = seal();
+    const state = { ...control(sealed), memberIntegrity: "integrity-loss" };
+    const proposal = proposeRuleCatalogRetirement(state, target(sealed))!;
+    expect(proposal).toMatchObject({ expectedRevision: 7, mutationAuthorized: false,
+      next: { revision: 8, status: "retired", activeRelease: null, retiredReleaseId: sealed.proposedPointer.id,
+        retiredArtifactSha256: sealed.proposedPointer.rules_artifact_sha256, reason: "correction" } });
+    expect(state.activeRelease.active).toBe(1);
+    expect(matchesRetiredRuleCatalogReadback(proposal, state)).toBe(false);
+    expect(matchesRetiredRuleCatalogReadback(proposal, null)).toBe(false);
+    expect(matchesRetiredRuleCatalogReadback(proposal, { ...proposal.next, revision: 9 })).toBe(false);
+    expect(matchesRetiredRuleCatalogReadback(proposal, { ...proposal.next, retiredArtifactSha256: "e".repeat(64) })).toBe(false);
+    expect(matchesRetiredRuleCatalogReadback(proposal, { ...proposal.next, activeRelease: state.activeRelease })).toBe(false);
+    // Simulation only: a separate durable authority needs to supply this.
+    expect(matchesRetiredRuleCatalogReadback(proposal, { ...proposal.next })).toBe(true);
+    expect(proposeRuleCatalogRetirement(proposal.next, target(sealed))).toBeNull();
+  });
+
+  it("does not retire an unrelated pointer or allow stale, malformed, exhausted revisions", () => {
+    const sealed = seal();
+    const state = control(sealed);
+    expect(proposeRuleCatalogRetirement(state, { ...target(sealed), revision: 6 })).toBeNull();
+    expect(proposeRuleCatalogRetirement(state, { ...target(sealed), releaseId: "other" })).toBeNull();
+    expect(proposeRuleCatalogRetirement(state, { ...target(sealed), artifactSha256: "e".repeat(64) })).toBeNull();
+    expect(proposeRuleCatalogRetirement({ ...state, revision: "7" }, target(sealed))).toBeNull();
+    expect(proposeRuleCatalogRetirement({ ...state, revision: Number.MAX_SAFE_INTEGER },
+      { ...target(sealed), revision: Number.MAX_SAFE_INTEGER })).toBeNull();
+  });
+});
+
+describe("lifecycle runtime boundary", () => {
+  it("rejects invalid digest length and casing before any artifact fetch", async () => {
+    const sealed = seal();
+    for (const invalid of [sealed.proposedPointer.rules_artifact_sha256 + "\n", "A".repeat(64), "a".repeat(63)]) {
+      const state = { revision: 7, status: "active", memberIntegrity: "immutable-and-available",
+        activeRelease: { ...activeRow(sealed), rules_artifact_sha256: invalid } };
+      let reads = 0;
+      expect(await readCurrentRuleCatalogRehearsal({
+        readControl: async () => state, readArtifact: async () => { reads++; return sealed.bytes; },
+      })).toBeNull();
+      expect(reads).toBe(0);
+      expect(proposeRuleCatalogRetirement(state, { revision: 7, artifactSha256: invalid,
+        releaseId: sealed.proposedPointer.id, reason: "retention" })).toBeNull();
+    }
+  });
+
+  it("fails closed on malformed runtime retirement inputs and unauthorized readback flags", () => {
+    const sealed = seal();
+    const state = { revision: 7, status: "active", activeRelease: activeRow(sealed) };
+    const target = { revision: 7, artifactSha256: sealed.proposedPointer.rules_artifact_sha256,
+      releaseId: sealed.proposedPointer.id, reason: "withdrawal" };
+    const proposal = proposeRuleCatalogRetirement(state, target)!;
+    expect(proposeRuleCatalogRetirement(state, null)).toBeNull();
+    expect(proposeRuleCatalogRetirement(null, target)).toBeNull();
+    expect(proposeRuleCatalogRetirement(state, { get revision() { throw new Error("invalid"); } })).toBeNull();
+    for (const invalid of [null, {}, { ...proposal, next: null }, { ...proposal, mutationAuthorized: true },
+      { ...proposal, mutationAuthorized: undefined }, { ...proposal, next: { ...proposal.next, mutationAuthorized: true } },
+      { get next() { throw new Error("invalid"); } }]) {
+      expect(matchesRetiredRuleCatalogReadback(invalid, proposal.next)).toBe(false);
+    }
+    expect(matchesRetiredRuleCatalogReadback(proposal, { ...proposal.next, mutationAuthorized: true })).toBe(false);
+    expect(matchesRetiredRuleCatalogReadback(proposal, { ...proposal.next, get revision() { throw new Error("invalid"); } })).toBe(false);
+    expect(matchesRetiredRuleCatalogReadback(proposal, proposal.next)).toBe(true);
   });
 });
