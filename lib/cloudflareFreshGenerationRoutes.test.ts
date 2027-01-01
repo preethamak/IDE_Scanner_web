@@ -16,7 +16,7 @@ vi.mock("@/lib/supabaseServer", () => ({ serverDb: harness.supabase }));
 vi.mock("@/lib/supabaseRuntime", () => ({ runtimeSupabase: harness.supabase, runtimeServiceDb: harness.supabase }));
 vi.mock("@/lib/cloudflareGithubDispatch", () => ({ dispatchGithubDeepScan: harness.dispatch }));
 vi.mock("@/lib/cloudflareRegistry", () => ({
-  getCloudflareRegistryProduct: vi.fn(async () => ({ extension: { id: "publisher.extension" } })),
+  getCloudflareRegistryProduct: vi.fn(async (id: string) => ({ extension: { id } })),
   getCloudflareRegistryCatalogExtension: vi.fn(async () => null),
   getCloudflareRegistryExtensionMetadata: vi.fn(async () => ({ source: "legacy", metadata: null })),
   getCloudflareRegistrySection: vi.fn(async () => null),
@@ -284,7 +284,105 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect(await exact.json()).toMatchObject({ scan: { id: scanId, artifact_sha256: artifactSha } });
   });
 
-  for (const workerFailure of [false, true]) {
+  it("rehearses ten distinct jobs through real routes with bounded, exact terminal accounting", async () => {
+    // A synthetic rehearsal is not acquisition proof, publication, or a
+    // hosted capacity measurement. Never dispatch the external scanner.
+    const jobs = Array.from({ length: 10 }, (_, i) => ({
+      ...canonicalJob, extension_id: "fixture.publisher-" + i,
+    }));
+    const admission = { jobs, scan_generation: generation };
+    const initial = snapshot(current);
+    for (const response of [
+      await enqueue(jobRequest(admission, false)),
+      await enqueue(jobRequest(admission, true, "https://abscissa.dev")),
+      await enqueue(jobRequest({ ...admission, scan_generation: previousGeneration })),
+    ]) expect([401, 409]).toContain(response.status);
+    expect(snapshot(current)).toEqual(initial);
+
+    const queued = await enqueue(jobRequest(admission));
+    expect(queued.status).toBe(200);
+    const result = await queued.json();
+    expect(result.scan_generation).toBe(generation);
+    expect(result.jobs).toHaveLength(10);
+    expect(new Set(result.jobs.map((j: { id: string }) => j.id)).size).toBe(10);
+    expect(result.jobs.map((j: { extension_id: string }) => j.extension_id)).toEqual(jobs.map(j => j.extension_id));
+    expect(count(current, "app_scan_jobs")).toBe(10);
+    // Simulate a duplicate admission before any claims. Only exact queued
+    // jobs may be reused. Never retry an uncertain write automatically.
+    const duplicate = await enqueue(jobRequest(admission));
+    expect(duplicate.status).toBe(200);
+    const dedup = await duplicate.json();
+    expect(dedup.jobs.map((j: { id: string }) => j.id)).toEqual(result.jobs.map((j: { id: string }) => j.id));
+    expect(dedup.jobs.every((j: { deduplicated: boolean }) => j.deduplicated)).toBe(true);
+    expect(count(current, "app_scan_jobs")).toBe(10);
+
+    const scanIds = new Set<string>();
+    for (let i = 0; i < jobs.length; i++) {
+      const job = result.jobs[i].id;
+      const input = { ...claimInput(job), runner_id: "fixture-runner-" + i, scan_generation: generation };
+      const claimed = await claim(jobRequest(input));
+      expect(claimed.status).toBe(200);
+      const receipt = await claimed.json();
+      expect(receipt).toMatchObject({
+        id: job, extension_id: jobs[i].extension_id, version: jobs[i].version,
+        scan_generation: generation, callback_url: origin + "/api/internal/scan-results",
+        scan_attempt: { ...fixtureAttempt, runner_id: input.runner_id },
+      });
+      const running = snapshot(current);
+      const bundle = validBundle();
+      bundle.extensions[0].extension_id = jobs[i].extension_id;
+      bundle.extensions[0].artifact_identity.extension_id = jobs[i].extension_id;
+      const success = i < 8;
+      const payload = {
+        job_id: job, scan_generation: generation, scan_attempt: receipt.scan_attempt,
+        ...(success ? { bundle } : { error: "synthetic failure" }),
+      };
+      // An attempt for a different runner cannot commit this job.
+      const wrong = await callback(signedCallback({
+        ...payload, scan_attempt: { ...receipt.scan_attempt, runner_id: "wrong-runner" },
+      }));
+      expect(wrong.status).toBe(409);
+      expect(snapshot(current)).toEqual(running);
+      const response = await callback(signedCallback(payload));
+      expect(response.status).toBe(200);
+      const terminal = await response.json();
+      if (success) {
+        expect(terminal.scan_id).toEqual(expect.any(String));
+        scanIds.add(terminal.scan_id);
+      } else expect(terminal).toEqual({ status: "failed" });
+      const committed = snapshot(current);
+      expect(await (await callback(signedCallback(payload))).json()).toEqual(terminal);
+      expect(snapshot(current)).toEqual(committed);
+    }
+    expect(scanIds.size).toBe(8);
+    expect(current.prepare("SELECT status,COUNT(*) AS n FROM app_scan_jobs GROUP BY status ORDER BY status").all()).toEqual([
+      { status: "complete", n: 8 }, { status: "failed", n: 2 },
+    ]);
+    expect(count(current, "app_scan_reports")).toBe(8);
+    expect(current.prepare("SELECT COUNT(*) AS n FROM app_scan_publication_release_reports").get()?.n).toBe(0);
+    expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }))).status).toBe(204);
+    expect(previousHandle.batch).not.toHaveBeenCalled();
+    expect(legacyHandle.batch).not.toHaveBeenCalled();
+  });
+
+  it("demonstrates partial admission on a mid-batch write failure and leaves it for reconciliation", async () => {
+    const jobs = Array.from({ length: 10 }, (_, i) => ({
+      ...canonicalJob, extension_id: "fixture.partial-" + i,
+    }));
+    // No automatic retry: the current enqueue route is intentionally tested
+    // as it exists; a 503 is NOT evidence that no rows were persisted.
+    current.exec("CREATE TRIGGER fixture_abort_sixth BEFORE INSERT ON app_scan_jobs WHEN NEW.extension_id='fixture.partial-5' BEGIN SELECT RAISE(ABORT,'synthetic admission failure'); END;");
+    const result = await enqueue(jobRequest({ jobs, scan_generation: generation }));
+    expect(result.status).toBe(503);
+    expect(current.prepare("SELECT extension_id FROM app_scan_jobs ORDER BY extension_id").all()).toEqual(
+      jobs.slice(0, 5).map(j => ({ extension_id: j.extension_id })),
+    );
+    expect(count(current, "app_scan_reports")).toBe(0);
+    expect(previousHandle.batch).not.toHaveBeenCalled();
+    expect(legacyHandle.batch).not.toHaveBeenCalled();
+  });
+
+
     it("atomically rejects an obsolete " + (workerFailure ? "failure" : "result") + " after pre-read and before its actual batch", async () => {
       const created = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
       const job = (await created.json()).jobs[0].id;
