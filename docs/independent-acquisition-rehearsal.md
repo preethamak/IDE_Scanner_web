@@ -12,13 +12,17 @@ fresh sidecar and exact running attempt, independently resolved provider listing
 identity, and already authenticated callback digest + native artifact byte count
 and SHA-256. The listing ID is a provider-specific persistent identity; it must
 come from provider-specific trusted resolution, never a guessed bare extension
-ID or caller-supplied alias. No current deployed schema persists this new binding.
+ID or caller-supplied alias. No current deployed schema persists this new binding. This conservative rehearsal
+requires the concrete marketplace version grammar rather than any alias.
 An independent authority must acquire the exact provider listing/version/platform,
 validate registry and archive identity and integrity, hash the bytes itself,
-and sign the canonical receipt including its integrity-evidence digest. In
+and sign the canonical receipt including its integrity-evidence digest.
+The integrity digest here is still a signed assertion; a future adapter must
+independently read back the precise evidence record and recompute that digest
+before accepting any acquisition proof. In
 particular an Open VSX universal claim cannot substitute a Marketplace package.
-A trusted signer configuration must be loaded separately, pinning an Ed25519
-SPKI SHA-256, registry scope, independent authority principal and authenticated
+A trusted signer configuration must be loaded separately, pinning a canonical public Ed25519
+SPKI PEM and SHA-256 (private PEM is rejected), registry scope, independent authority principal and authenticated
 scanner principal, validity interval and revocation state. The configured
 principal identities must be independently verified; a name comparison cannot
 establish separate operators or actual independent network acquisition.

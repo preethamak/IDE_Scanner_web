@@ -19,7 +19,7 @@ function fixture(registry = "vs-marketplace", target_platform = "linux-x64") {
   const envelope = (payload = JSON.stringify(receipt), signingKey = keys.privateKey, domain = ACQUISITION_DOMAIN) =>
     ({payload,signature:sign(null,Buffer.from(domain+payload),signingKey).toString("hex")});
   const input = {binding,claimedAt:iso(1),authority,envelope:envelope(),now:iso(4)};
-  return {input,receipt,envelope};
+  return {input,receipt,envelope,keys};
 }
 const fail = (input, reason) => expect(rehearseIndependentAcquisition(input)).toMatchObject({
   matched:false,signatureVerified:false,provenanceVerified:false,activationAuthorized:false,...(reason?{reason}:{})
@@ -57,6 +57,16 @@ describe("inactive independently signed acquisition receipt", () => {
       a=>a.not_after=iso(4),a=>a.registry="openvsx",a=>a.key_sha256=hash("e"),
       a=>a.public_key_pem=generateKeyPairSync("ed25519").publicKey.export({type:"spki",format:"pem"})
     ]) {const {input}=fixture();mut(input.authority);fail(input,"untrusted-authority");}
+  });
+  it("rejects private, decorated and noncanonical public PEM",()=>{
+    const {input,keys}=fixture();
+    const publicPem=input.authority.public_key_pem;
+    for(const pem of [keys.privateKey.export({type:"pkcs8",format:"pem"}),publicPem+"\n", publicPem+publicPem]) {
+      input.authority.public_key_pem=pem;fail(input,"untrusted-authority");
+    }
+  });
+  it("rejects alias version rather than claiming immutable identity",()=>{
+    const {input}=fixture();input.binding.provider_request.version="latest";fail(input,"invalid-expectation");
   });
   it("rejects caller key/unsigned/tampered/domain-confused receipt",()=>{
     const {input,receipt,envelope}=fixture();

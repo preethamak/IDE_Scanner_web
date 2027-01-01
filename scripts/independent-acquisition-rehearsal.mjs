@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { parseFreshProviderRequest, parseScanAttempt } from "../lib/scanAttemptFence";
+import { isConcreteVersion } from "../lib/marketplaceVersion";
 
 // Inactive rehearsal; no route, worker, or allocator imports this module.
 // Trust policy and expectations must be loaded independently of scanner input.
@@ -24,7 +25,7 @@ function normalizeBinding(row) {
   const provider_request = parseFreshProviderRequest(row.provider_request);
   const attempt = parseScanAttempt(row.attempt);
   if (!uuid(row.scan_generation) || !uuid(row.job_id) || !provider_request || !attempt ||
-      !opaque(row.listing_id) || !digest(row.callback_sha256) || !digest(row.artifact_sha256) ||
+      !isConcreteVersion(provider_request.version) || !opaque(row.listing_id) || !digest(row.callback_sha256) || !digest(row.artifact_sha256) ||
       !Number.isSafeInteger(row.artifact_bytes) || row.artifact_bytes < 1 || row.artifact_bytes > MAX_BYTES) return null;
   return { scan_generation: row.scan_generation, job_id: row.job_id, provider_request, listing_id: row.listing_id,
     attempt, callback_sha256: row.callback_sha256, artifact_sha256: row.artifact_sha256, artifact_bytes: row.artifact_bytes };
@@ -66,8 +67,11 @@ export function rehearseIndependentAcquisition({ binding, claimedAt, authority, 
       typeof authority.public_key_pem !== "string" || authority.public_key_pem.length > 2048 || !digest(authority.key_sha256)) return result("untrusted-authority");
     const starts = instant(authority.not_before), ends = instant(authority.not_after);
     if (starts === null || ends === null || starts > current || ends <= current) return result("untrusted-authority");
+    // Reject private PEM or noncanonical/concatenated input before accepting trust.
+    if (!authority.public_key_pem.startsWith("-----BEGIN PUBLIC KEY-----\n")) return result("untrusted-authority");
     const key = createPublicKey(authority.public_key_pem);
     if (key.asymmetricKeyType !== "ed25519" ||
+      key.export({type:"spki",format:"pem"}) !== authority.public_key_pem ||
       createHash("sha256").update(key.export({type:"spki",format:"der"})).digest("hex") !== authority.key_sha256) return result("untrusted-authority");
     if (!exact(envelope, ["payload","signature"]) || typeof envelope.payload !== "string" ||
         Buffer.byteLength(envelope.payload, "utf8") > 8192 || !text(envelope.signature, /^[a-f0-9]{128}$/)) return result("invalid-envelope");
