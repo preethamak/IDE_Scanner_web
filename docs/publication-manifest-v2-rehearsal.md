@@ -91,7 +91,8 @@ a successful count.
   validators, not a latest report lookup. It contains scan_id,
   extension_id/version/artifact_sha256 from the persisted row,
   artifact_identity (native registry, ID/version, target_platform,
-  sha256 and original_registry_artifact attestation), exact decision,
+  sha256, original_registry_artifact attestation and the full nonempty
+  native signature/integrity record), exact decision,
   complete analysis_status, numeric 100 coverage_percent, explicit
   canonical_validation_passed, report_payload_sha256 from verified stored
   bytes, and registry_integrity_sha256 from the canonical native integrity
@@ -99,7 +100,10 @@ a successful count.
   identity. ASCII ID and SHA spelling can be normalized from native row
   evidence; unknown provider/platform or missing native identity cannot.
   Registry integrity digest must match the independently observed record,
-  not simply the artifact bytes; changed metadata requires separate review.
+  not simply the artifact bytes. Recompute the native signature record with
+  the existing canonicalEvidenceDigest helper; reject missing/changed/malformed
+  metadata or a conflicting/missing native package actual SHA-256. A copied
+  digest field alone cannot establish matching registry integrity.
   No entire report payload is loaded by this offline validator; a real
   trusted adapter must verify bytes, native integrity and full existing
   canonical, policy, ruleset, build, accuracy, completeness and row checks
