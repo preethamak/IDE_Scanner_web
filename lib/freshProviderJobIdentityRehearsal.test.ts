@@ -113,4 +113,19 @@ describe("inactive provider-qualified admission using actual private job schema"
     expect(() => db.prepare("UPDATE app_scan_jobs SET status='queued' WHERE id='original'").run()).toThrow(/slot occupied/);
     expect(candidates().map(x => x.id)).toEqual(["next"]);
   });
+  it("blocks direct deletion and INSERT OR REPLACE on sidecar or parent; whole-parent cascade is explicit", () => {
+    transaction(() => create("original"));
+    const before = snapshot();
+    expect(() => db.prepare("DELETE FROM app_fresh_scan_job_identity WHERE job_id='original'").run()).toThrow(/immutable/);
+    expect(() => db.prepare("INSERT OR REPLACE INTO app_fresh_scan_job_identity(job_id,registry,extension_id,version,target_platform,scanner_build,scan_purpose) VALUES('original','openvsx',?,?,?,?,?)")
+      .run(extension,identity.version,identity.platform,build,identity.purpose)).toThrow(/immutable/);
+    expect(() => sidecar("original")).toThrow(/immutable/);
+    expect(() => db.prepare("INSERT OR REPLACE INTO app_scan_jobs(id,extension_id,version,created_at,updated_at) VALUES('original',?,?,?,?)")
+      .run(extension,identity.version,ts,ts)).toThrow(/rebind forbidden/);
+    expect(snapshot()).toEqual(before);
+    // Whole-parent deletion is only a synthetic fixture to verify FK semantics.
+    // It does not authorize deleting a real job or define retention.
+    expect(db.prepare("DELETE FROM app_scan_jobs WHERE id='original'").run().changes).toBe(1);
+    expect(snapshot()).toEqual({ jobs: [], identities: [], events: [] });
+  });
 });
