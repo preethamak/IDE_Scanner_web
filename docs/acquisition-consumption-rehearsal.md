@@ -10,7 +10,9 @@ The synthetic adapter supplies an explicit immutable generation and an
 immutable claim record for the exact running job/provider/attempt. A claim
 timestamp is per attempt: existing `app_scan_jobs.started_at` is preserved
 across retries and must not be substituted for it. The exact claim view also
-rejects already-published reports, missing sidecars, and stale or terminal jobs.
+rejects already-published reports, missing sidecars, stale or terminal jobs,
+and a parent rewind behind a newer recorded attempt. Every future claim must
+persist its claim snapshot atomically; this fixture does not wire that producer.
 
 Before an acquisition receipt can be consumed, the offline function reruns
 the #253 verifier with current trusted configuration/expectation and time.
@@ -22,7 +24,7 @@ origin or authorization of those bytes, or a verification of their contents.
 A future independent adapter must acquire the exact bytes through verified
 provider and quarantine channels and verify integrity semantics.
 
-A single BEGIN IMMEDIATE transaction checks the persistent exact claim and
+Foreign-key enforcement must be enabled. A single BEGIN IMMEDIATE transaction checks the persistent exact claim and
 inserts an append-only consumption tombstone. The SQL constraints and guards
 reject receipt-ID or envelope-digest reuse, a second receipt for the same
 generation/job/attempt, rebind through UPDATE/REPLACE, and deletion that would
