@@ -42,13 +42,18 @@ WHERE j.status='running' AND j.attempt_count=c.attempt_count
  AND lower(j.extension_id)=c.extension_id AND j.version=c.version
  AND j.target_platform=c.target_platform AND j.scan_purpose=i.scan_purpose
  AND j.requested_by IS NULL AND j.profile='deep'
- AND NOT EXISTS(SELECT 1 FROM app_scan_reports r WHERE r.job_id=j.id);
+ AND NOT EXISTS(SELECT 1 FROM app_scan_reports r WHERE r.job_id=j.id)
+ AND NOT EXISTS(SELECT 1 FROM rehearsal_acquisition_claim newer
+   WHERE newer.scan_generation=c.scan_generation AND newer.job_id=c.job_id AND newer.attempt_count>c.attempt_count);
 
 CREATE TRIGGER rehearsal_claim_insert BEFORE INSERT ON rehearsal_acquisition_claim
 BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM rehearsal_acquisition_claim
    WHERE scan_generation=NEW.scan_generation AND job_id=NEW.job_id AND attempt_count=NEW.attempt_count)
  THEN RAISE(ABORT,'immutable acquisition claim') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM rehearsal_acquisition_claim
+   WHERE scan_generation=NEW.scan_generation AND job_id=NEW.job_id AND attempt_count>NEW.attempt_count)
+ THEN RAISE(ABORT,'nonmonotonic acquisition claim') END;
  SELECT CASE WHEN NOT EXISTS(
    SELECT 1 FROM rehearsal_acquisition_scope s JOIN app_scan_jobs j ON j.id=NEW.job_id
    JOIN app_fresh_scan_job_identity i ON i.job_id=j.id
