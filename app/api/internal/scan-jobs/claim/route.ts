@@ -65,8 +65,8 @@ export async function POST(request: Request) {
       const job = await claimCloudflareJob({ runnerId, jobId, githubRunId, githubSha });
       if (!job) return new NextResponse(null, { status: 204 });
       const attempt = generation ? scanAttemptFromJob(job) : null;
-      if (generation && !attempt) throw new FreshScanGenerationUnavailableError();
-      return NextResponse.json({ id: job.id, extension_id: job.extension_id, version: job.version, ...claimedPurpose(job.scan_purpose), target_platform: String(job.target_platform || ""), ...(generation ? { scan_generation: generation, scan_attempt: attempt } : {}), callback_url: `${runtimeEnv("NEXT_PUBLIC_SITE_URL") || "https://abscissa.dev"}/api/internal/scan-results` });
+      if (generation && (!attempt || (job.registry !== "vs-marketplace" && job.registry !== "openvsx"))) throw new FreshScanGenerationUnavailableError();
+      return NextResponse.json({ id: job.id, extension_id: generation ? String(job.extension_id).toLowerCase() : job.extension_id, version: job.version, ...claimedPurpose(job.scan_purpose), target_platform: String(job.target_platform || ""), ...(generation ? { scan_generation: generation, scan_attempt: attempt, registry: job.registry } : {}), callback_url: `${runtimeEnv("NEXT_PUBLIC_SITE_URL") || "https://abscissa.dev"}/api/internal/scan-results` });
     } catch (error) {
       if (error instanceof FreshScanGenerationUnavailableError) return NextResponse.json(scanGenerationUnavailableResponse(), { status: 503, headers: { "Cache-Control": "no-store" } });
       const failure = classifyD1ScanQueueError(error);
