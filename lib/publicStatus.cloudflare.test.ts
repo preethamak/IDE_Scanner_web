@@ -60,7 +60,7 @@ describe("Cloudflare public status GET", () => {
     teams = [{ state_json: "invalid" }];
     expect(await notification()).toMatchObject({ overall: "unknown", service: { state: "unknown" } });
   });
-  it.each([null, "invalid", [], { enabled: true }, { enabled: "false", kind: "generic_webhook", target: "fixture" }, { enabled: true, kind: "unknown", target: "fixture" }])("does not infer idle from malformed channel %j", async (entry) => {
+  it.each([null, "invalid", [], { enabled: true }, { enabled: "false", kind: "generic_webhook", target: "fixture" }, { enabled: true, kind: "unknown", target: "fixture" }].map((entry) => [entry]))("does not infer idle from malformed channel %j", async (entry) => {
     teams = [{ state_json: JSON.stringify({ channels: [{ enabled: false }, entry] }) }];
     expect(await notification()).toMatchObject({ overall: "unknown", service: { state: "unknown" } });
   });
