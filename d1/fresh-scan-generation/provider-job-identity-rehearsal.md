@@ -25,7 +25,7 @@ The parked scanner's Open VSX downloader requires omitted platform selection;
 a future reviewed exact protocol must define and test that mapping, rather than
 silently replacing a requested platform or provider.
 
-## Before actual integration
+## Integration checklist (still inactive)
 
 1. Add an explicit fresh-only registry input (no default), exact tuple parsing,
    and bound the catalog lookup to known IDs with no report hydration. Keep the
@@ -49,7 +49,11 @@ silently replacing a requested platform or provider.
    writer from bypassing these contracts. No historical backfill guesses, no
    binding change, no deletion, no activation without separate approval.
 
-The isolated SQL constraints deliberately reject conflicts rather than implementing
-HTTP dedup, dispatch, callback or publication. Nothing imports this schema in
-production code. The test uses the real private SQLite migration in memory and
-executes the proposed transaction/claim statements; it is not hosted D1 evidence.
+The fresh-only route adapters now implement steps 1–3 using this schema in the
+actual HTTP fixture. The catalog check confirms only an unambiguous bare ID; it
+does not authenticate provider listing, version, platform, or acquired bytes.
+The claim adapter skips provider-less orphans even if oldest; schema absence
+fails closed rather than falling back. HTTP callback provider-request matching,
+independent acquisition verification, direct writer fences, and hosted proof are
+still required before activation. Nothing applies the schema at deployment.
+Tests use real SQLite in memory, not hosted D1 evidence.
