@@ -1,3 +1,4 @@
+import { freshScanDispatchBlocked } from "./freshScanDispatchGuard";
 import { runScheduledScanMaintenance } from "./cloudflareScheduledScan";
 import { reconcileCloudflareBadgeHealth } from "./cloudflareBadgeHealth";
 import { deliverCloudflareNotifications } from "./cloudflareNotificationQueue";
@@ -17,6 +18,10 @@ export async function runCloudflareWorkerSchedule(
   controller: { scheduledTime: number; cron?: string },
   env: WorkerScheduleEnvironment,
 ): Promise<void> {
+  // Fresh staging's physical bindings and notification/publishing destinations
+  // are not authorized or rehearsed for ANY scheduled task. Quarantine the
+  // entire handler before choosing a binding, mutating data or sending work.
+  if (freshScanDispatchBlocked(env)) return;
   const scanData = env.ABSCISSA_SCAN_DATA || env.ABSCISSA_REGISTRY;
   if (!scanData) return;
   const notificationEncryptionKey = typeof env.MONITORING_ENCRYPTION_KEY === "string" ? env.MONITORING_ENCRYPTION_KEY : "";
