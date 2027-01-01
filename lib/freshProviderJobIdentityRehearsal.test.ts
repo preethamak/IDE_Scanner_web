@@ -85,7 +85,7 @@ describe("inactive provider-qualified admission using actual private job schema"
       expect(() => transaction(() => { parent("bad"); sidecar("bad", changed); })).toThrow(/parent mismatch/);
       expect(snapshot()).toEqual(before);
     }
-    for (const bad of [{ registry:"unknown" }, { registry:"openvsx", platform:"linux-x64" }, { extension:"Publisher.extension" }, { extension:"bad.ext\n" }, { version:"1.0.0\n" }, { platform:"Universal" }, { build:"A".repeat(40) }]) {
+    for (const bad of [{ registry:"unknown" }, { registry:"openvsx", platform:"linux-x64" }, { extension:"Publisher.extension" }, { extension:"bad.ext\n" }, { version:"1.0.0\n" }, { extension:"publisher.extension\0suffix" }, { version:"1.0.0\0suffix" }, { platform:"Universal" }, { build:"A".repeat(40) }]) {
       expect(() => transaction(() => create("bad", bad))).toThrow();
       expect(snapshot()).toEqual(before);
     }
@@ -123,6 +123,11 @@ describe("inactive provider-qualified admission using actual private job schema"
     expect(() => db.prepare("INSERT OR REPLACE INTO app_scan_jobs(id,extension_id,version,created_at,updated_at) VALUES('original',?,?,?,?)")
       .run(extension,identity.version,ts,ts)).toThrow(/rebind forbidden/);
     expect(snapshot()).toEqual(before);
+    parent("unqualified");
+    const withUnqualified = snapshot();
+    expect(() => db.prepare("UPDATE OR REPLACE app_scan_jobs SET id='original' WHERE id='unqualified'").run()).toThrow(/rebind forbidden/);
+    expect(snapshot()).toEqual(withUnqualified);
+    db.prepare("DELETE FROM app_scan_jobs WHERE id='unqualified'").run();
     // Whole-parent deletion is only a synthetic fixture to verify FK semantics.
     // It does not authorize deleting a real job or define retention.
     expect(db.prepare("DELETE FROM app_scan_jobs WHERE id='original'").run().changes).toBe(1);
