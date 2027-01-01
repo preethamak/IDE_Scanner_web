@@ -1,7 +1,23 @@
 import "server-only";
 
 export type ScanAttempt = { attempt_count: number; runner_id: string; github_run_id: number; scanner_build: string };
-export type FreshCallbackFence = { attempt: ScanAttempt; bodySha256: string };
+export type FreshProviderRequest = { extension_id: string; version: string; registry: "vs-marketplace" | "openvsx"; target_platform: string };
+export type FreshCallbackFence = { attempt: ScanAttempt; bodySha256: string; providerRequest?: FreshProviderRequest };
+export function parseFreshProviderRequest(value: unknown): FreshProviderRequest | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const keys = ["extension_id", "version", "registry", "target_platform"];
+  if (Object.keys(row).length !== keys.length || !keys.every(key => Object.hasOwn(row,key))) return null;
+  const { extension_id, version, registry, target_platform } = row;
+  if (typeof extension_id !== "string" || extension_id.length > 200 ||
+    !/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_.-]*$/.test(extension_id) || /[^a-z0-9_.-]/.test(extension_id) ||
+    typeof version !== "string" || !/^[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}$/.test(version) || /[^A-Za-z0-9.+_-]/.test(version) ||
+    (registry !== "vs-marketplace" && registry !== "openvsx") ||
+    typeof target_platform !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(target_platform) || /[^a-z0-9-]/.test(target_platform) ||
+    (registry === "openvsx" && target_platform !== "universal")) return null;
+  return { extension_id, version, registry, target_platform };
+}
+
 
 export class FreshScanAttemptMismatchError extends Error {
   constructor() {
@@ -51,7 +67,7 @@ export function attemptMismatchResponse() {
 
 // Used only in an atomic D1 write transaction; never a read-then-write guard.
 export const runningAttemptPredicate =
-  "id=? AND status='running' AND attempt_count=? AND runner_id=? AND github_run_id=? AND expected_scanner_build=? AND NOT EXISTS (SELECT 1 FROM app_scan_reports WHERE job_id=app_scan_jobs.id)";
+  "id=? AND status='running' AND attempt_count=? AND runner_id=? AND github_run_id=? AND expected_scanner_build=? AND NOT EXISTS (SELECT 1 FROM app_scan_reports WHERE job_id=app_scan_jobs.id) AND EXISTS (SELECT 1 FROM app_fresh_scan_job_identity i WHERE i.job_id=app_scan_jobs.id AND i.extension_id=lower(app_scan_jobs.extension_id) AND i.version=app_scan_jobs.version AND i.target_platform=app_scan_jobs.target_platform AND i.scanner_build=app_scan_jobs.expected_scanner_build AND i.scan_purpose=app_scan_jobs.scan_purpose AND app_scan_jobs.requested_by IS NULL AND app_scan_jobs.profile='deep')";
 export function attemptBindings(jobId: string, fence: FreshCallbackFence) {
   const a = fence.attempt;
   return [jobId, a.attempt_count, a.runner_id, a.github_run_id, a.scanner_build];

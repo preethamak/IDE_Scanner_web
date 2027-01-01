@@ -437,13 +437,23 @@ export async function claimCloudflareJob(input: { runnerId: string; jobId: strin
 // attempt, not merely the fact that a row with this job ID was once published.
 export async function freshCallbackAdmission(db: PrivateDatabase, jobId: string, fence: FreshCallbackFence, failure: boolean): Promise<{ status: "absent" | "unclaimed" | "running" | "failed" | "complete"; scanId?: string }> {
   const state = await db.prepare(`SELECT j.status,j.attempt_count,j.runner_id,j.github_run_id,j.expected_scanner_build,r.scan_id,
+    i.registry,i.extension_id AS provider_extension_id,i.version AS provider_version,i.target_platform AS provider_platform,
     CASE WHEN j.status IN ('failed','complete') THEN EXISTS (
       SELECT 1 FROM app_scan_job_events e WHERE e.job_id=j.id AND e.event_type=?
         AND e.detail_json=json_object('scan_id',r.scan_id,'scan_attempt',json(?),'callback_sha256',?)
     ) ELSE 0 END AS exact_receipt
-    FROM app_scan_jobs j LEFT JOIN app_scan_reports r ON r.job_id=j.id WHERE j.id=? LIMIT 1`)
+    FROM app_scan_jobs j LEFT JOIN app_scan_reports r ON r.job_id=j.id
+    LEFT JOIN app_fresh_scan_job_identity i ON i.job_id=j.id AND i.extension_id=lower(j.extension_id)
+      AND i.version=j.version AND i.target_platform=j.target_platform AND i.scanner_build=j.expected_scanner_build AND i.scan_purpose=j.scan_purpose
+      AND j.requested_by IS NULL AND j.profile=\'deep\'
+    WHERE j.id=? LIMIT 1`)
     .bind(failure ? "worker_failed" : "result_published", JSON.stringify(fence.attempt), fence.bodySha256, jobId).first<Row>().catch((error: unknown) => { throw new FreshScanAttemptStorageError(error); });
   if (!state) return { status: "absent" };
+  if (state.registry !== "openvsx" && state.registry !== "vs-marketplace") throw new FreshScanAttemptMismatchError();
+  if (!failure && (!fence.providerRequest ||
+    fence.providerRequest.extension_id !== state.provider_extension_id || fence.providerRequest.version !== state.provider_version ||
+    fence.providerRequest.registry !== state.registry || fence.providerRequest.target_platform !== state.provider_platform))
+    throw new FreshScanAttemptMismatchError();
   if (state.status === "queued") return { status: "unclaimed" };
   if (!sameScanAttempt(state, fence.attempt)) throw new FreshScanAttemptMismatchError();
   if (state.status === "running" && !state.scan_id) return { status: "running" };
@@ -456,6 +466,7 @@ export async function freshCallbackAdmission(db: PrivateDatabase, jobId: string,
 
 export async function saveCloudflareScanResult(jobId: string, bundle: Bundle, preparedPayload?: unknown, fence?: FreshCallbackFence): Promise<string> {
   const db = privateDb();
+  if (freshScanGenerationRequested()) throw new FreshScanGenerationUnavailableError();
   if (freshScanGenerationRequested() !== Boolean(fence)) throw new FreshScanGenerationUnavailableError();
   const state = await db
     .prepare(`SELECT j.*,r.scan_id AS existing_scan_id
@@ -961,6 +972,7 @@ export async function failCloudflareScan(jobId: string, error: string, fence?: F
   const now = nowIso();
   const db = privateDb();
   if (freshScanGenerationRequested() !== Boolean(fence)) throw new FreshScanGenerationUnavailableError();
+  if (fence?.providerRequest) throw new FreshScanAttemptMismatchError();
   if (fence) {
     // Record the receipt before updating the row, in the same D1 transaction.
     // Both predicates see the exact current running attempt or both are no-ops.
