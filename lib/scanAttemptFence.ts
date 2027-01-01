@@ -20,6 +20,7 @@ export class FreshScanAttemptStorageError extends Error {
 export function parseScanAttempt(value: unknown): ScanAttempt | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
+  if (Object.keys(row).length !== 4 || !["attempt_count", "runner_id", "github_run_id", "scanner_build"].every(key => Object.hasOwn(row, key))) return null;
   const { attempt_count, runner_id, github_run_id, scanner_build } = row;
   if (typeof attempt_count !== "number" || !Number.isSafeInteger(attempt_count) || attempt_count <= 0 ||
       typeof github_run_id !== "number" || !Number.isSafeInteger(github_run_id) || github_run_id <= 0 ||
