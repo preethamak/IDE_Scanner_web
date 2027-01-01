@@ -48,7 +48,7 @@ export default async function AuthorityLanding() {
         <div className={ui.intro}>
           <span className={ui.kicker}><ArrowDownRight size={18} /> VS Code security</span>
           <h1 id="landing-heading">Check extensions <em>before you install.</em></h1>
-          <p>See what a VS Code extension can access and what changed in its latest release.</p>
+          <p>See what a VS Code extension can access. Review evidence for an exact release, and compare analyzed versions.</p>
           <ExtensionSearch submitLabel="Find extension" placeholder="Extension name or ID" />
         </div>
         <PackageScanner reviews={reports} />
