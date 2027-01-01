@@ -4,16 +4,16 @@ CREATE TABLE app_fresh_scan_job_identity (
   job_id TEXT PRIMARY KEY NOT NULL REFERENCES app_scan_jobs(id) ON DELETE CASCADE,
   registry TEXT NOT NULL CHECK(registry IN ('vs-marketplace','openvsx')),
   extension_id TEXT NOT NULL CHECK(
-    extension_id = lower(extension_id) AND length(extension_id) BETWEEN 3 AND 200
+    instr(extension_id,char(0))=0 AND extension_id = lower(extension_id) AND length(extension_id) BETWEEN 3 AND 200
     AND instr(extension_id,'.') > 1
     AND substr(extension_id,1,instr(extension_id,'.')-1) NOT GLOB '*[^a-z0-9_-]*'
     AND substr(extension_id,instr(extension_id,'.')+1) GLOB '[a-z0-9]*'
     AND substr(extension_id,instr(extension_id,'.')+1) NOT GLOB '*[^a-z0-9_.-]*'
     AND extension_id GLOB '[a-z0-9]*'
   ),
-  version TEXT NOT NULL CHECK(length(version) BETWEEN 1 AND 80 AND version GLOB '[A-Za-z0-9]*' AND version NOT GLOB '*[^A-Za-z0-9.+_-]*'),
-  target_platform TEXT NOT NULL CHECK(length(target_platform) BETWEEN 1 AND 32 AND target_platform GLOB '[a-z0-9]*' AND target_platform NOT GLOB '*[^a-z0-9-]*'),
-  scanner_build TEXT NOT NULL CHECK(length(scanner_build)=40 AND scanner_build NOT GLOB '*[^0-9a-f]*'),
+  version TEXT NOT NULL CHECK(instr(version,char(0))=0 AND length(version) BETWEEN 1 AND 80 AND version GLOB '[A-Za-z0-9]*' AND version NOT GLOB '*[^A-Za-z0-9.+_-]*'),
+  target_platform TEXT NOT NULL CHECK(instr(target_platform,char(0))=0 AND length(target_platform) BETWEEN 1 AND 32 AND target_platform GLOB '[a-z0-9]*' AND target_platform NOT GLOB '*[^a-z0-9-]*'),
+  scanner_build TEXT NOT NULL CHECK(instr(scanner_build,char(0))=0 AND length(scanner_build)=40 AND scanner_build NOT GLOB '*[^0-9a-f]*'),
   scan_purpose TEXT NOT NULL CHECK(scan_purpose IN ('benchmark','public_intelligence')),
   CHECK(registry != 'openvsx' OR target_platform='universal')
 );
@@ -51,6 +51,10 @@ BEGIN SELECT RAISE(ABORT,'immutable fresh provider identity'); END;
 -- A conflicting parent replacement can otherwise silently cascade the sidecar.
 CREATE TRIGGER app_fresh_scan_parent_replace BEFORE INSERT ON app_scan_jobs
 WHEN EXISTS (SELECT 1 FROM app_fresh_scan_job_identity WHERE job_id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'fresh provider job rebind forbidden'); END;
+
+CREATE TRIGGER app_fresh_scan_parent_update_replace BEFORE UPDATE OF id ON app_scan_jobs
+WHEN NEW.id<>OLD.id AND EXISTS (SELECT 1 FROM app_fresh_scan_job_identity WHERE job_id=NEW.id)
 BEGIN SELECT RAISE(ABORT,'fresh provider job rebind forbidden'); END;
 
 -- Prevent parent job rebind and terminal->active resurrection while a different
