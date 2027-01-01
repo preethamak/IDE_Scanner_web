@@ -15,11 +15,11 @@ export default async function TrustProof({ lastScan }: { lastScan: string | null
     <dl>{rows.map(([count, label]) => <div key={label}>
       <dt>{label}</dt><dd>{metrics.as_of && count !== null ? count.toLocaleString("en-US") : "—"}</dd>
     </div>)}</dl>
-    <div>{metrics.as_of ? <span>
-      Registry snapshot · {metrics.as_of.slice(0, 10)} UTC
+    <div><span>
+      {metrics.as_of ? <>Registry snapshot · {metrics.as_of.slice(0, 10)} UTC</> : <>Registry data unavailable</>}
       {scanDate ? <> · Preview scan date <time dateTime={scanDate}>{scanDate}</time></> : <> · Preview scan date unavailable</>}
       {" · Snapshot date is not scan freshness"}
-    </span> : <span>Registry data unavailable</span>}
+    </span>
       <Link href="/status">Scan service status ↗</Link>
     </div>
   </section>;
