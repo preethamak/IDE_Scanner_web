@@ -17,7 +17,7 @@ it("keeps the preview evidence date when registry aggregates are unavailable", a
   vi.mocked(getPublicMetrics).mockResolvedValue(metrics);
   const html = renderToStaticMarkup(await TrustProof({ lastScan: "2026-09-30T12:00:00Z" }));
   expect(html).toContain("Registry data unavailable");
-  expect(html).toContain('datetime="2026-09-30"');
+  expect(html).toContain('dateTime="2026-09-30"');
   expect(html).toContain("Snapshot date is not scan freshness");
   expect(html).toContain('href="/status"');
 });
@@ -26,7 +26,7 @@ it("does not hide same-day evidence or substitute the snapshot date for missing 
   vi.mocked(getPublicMetrics).mockResolvedValue({ ...metrics, as_of: "2026-12-31T12:00:00Z" });
   const sameDay = renderToStaticMarkup(await TrustProof({ lastScan: "2026-12-31T01:00:00Z" }));
   expect(sameDay).toContain("Preview scan date");
-  expect(sameDay).toContain('datetime="2026-12-31"');
+  expect(sameDay).toContain('dateTime="2026-12-31"');
   for (const value of [null, "invalid"]) {
     const unavailable = renderToStaticMarkup(await TrustProof({ lastScan: value }));
     expect(unavailable).toContain("Preview scan date unavailable");
