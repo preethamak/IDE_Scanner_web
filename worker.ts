@@ -1,20 +1,12 @@
-import { classifyD1ScanQueueError } from "./lib/d1ScanQueueError";
 import { accountProviders, agentRoute } from "./lib/agent/edge";
-import { publishScheduledPosts } from "./lib/admin/publishingWorker";
 import { adminHostRedirect, adminPageRequest, ADMIN_HOST } from "./lib/admin/domains";
-import { evaluateAdminHealth } from "./lib/admin/healthWorker";
 // OpenNext generates this module during `cf:build`; it is intentionally not
 // checked into source control. Keep the wrapper typed below without making
 // the repository-wide TypeScript check depend on a generated build artifact.
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment -- OpenNext creates the module during the Cloudflare build.
 // @ts-ignore -- the generated OpenNext worker is present when Wrangler bundles.
 import generatedWorker from "./.open-next/worker.js";
-import { reconcileCloudflareBadgeHealth } from "./lib/cloudflareBadgeHealth";
-import { dispatchQueuedCloudflareScan } from "./lib/cloudflareScheduledScan";
-import { deliverCloudflareNotifications } from "./lib/cloudflareNotificationQueue";
-import type { PrivateDatabase } from "./lib/cloudflarePrivate";
-import { cleanupAnalytics } from "./lib/admin/retention";
-import { recoverBatchScans } from "./lib/multiScan/recovery";
+import { runCloudflareWorkerSchedule } from "./lib/cloudflareWorkerSchedule";
 import { isPublicRoutePath, isRscPrefetch } from "./lib/publicRequestPolicy";
 
 type WorkerEnvironment = Record<string, unknown> & {
@@ -166,43 +158,7 @@ const worker = {
     }
     return (await render).clone();
   },
-  async scheduled(
-    controller: { scheduledTime: number; cron?: string },
-    env: WorkerEnvironment,
-  ): Promise<void> {
-    const scanData = env.ABSCISSA_SCAN_DATA || env.ABSCISSA_REGISTRY;
-    if (!scanData) return;
-    const notificationEncryptionKey = typeof env.MONITORING_ENCRYPTION_KEY === "string" ? env.MONITORING_ENCRYPTION_KEY : "";
-    if (controller.cron === "*/5 * * * *") {
-      if (env.MULTI_SCAN_ENABLED === "true") {
-        try {
-          await recoverBatchScans(scanData as unknown as PrivateDatabase, env, new Date(controller.scheduledTime));
-        } catch {
-          console.error("[scheduled-multi-scan] recovery failed");
-        }
-      }
-      try {
-        await dispatchQueuedCloudflareScan(
-          env,
-          scanData as unknown as PrivateDatabase,
-        );
-      } catch (error) {
-        console.error("[scheduled-deep-scan] dispatch failed: " + classifyD1ScanQueueError(error));
-      }
-      try {
-        await deliverCloudflareNotifications(scanData as unknown as PrivateDatabase, undefined, undefined, notificationEncryptionKey);
-      } catch {
-        console.error("[scheduled-notifications] delivery failed or encryption unavailable");
-      }
-      try { await publishScheduledPosts(scanData as unknown as PrivateDatabase, env); } catch { console.error("[admin-publishing] scheduled operation failed"); }
-      try { await evaluateAdminHealth(scanData as unknown as PrivateDatabase, env); } catch { console.error("[admin-health] evaluation failed"); }
-      return;
-    }
-    try { await cleanupAnalytics(scanData as unknown as PrivateDatabase); }
-    catch { console.error("[scheduled-analytics] retention cleanup failed"); }
-    try { await reconcileCloudflareBadgeHealth(scanData, undefined, notificationEncryptionKey); }
-    catch { throw new Error("[scheduled-badge-health] reconciliation failed"); }
-  },
+  scheduled: runCloudflareWorkerSchedule,
 };
 
 export default worker;

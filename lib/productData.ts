@@ -10,6 +10,7 @@ import { cloudflarePrivateAvailable, getCloudflareAuthorizedScanProduct, getClou
 import { publishedReportCorrection } from "@/lib/publishedReportCorrections";
 import { mergeReleaseHistory } from "@/lib/marketplaceReleaseHistory";
 import { hasAccuracyGateAttestation } from "@/lib/publicationHealth";
+import { freshScanGenerationRequested } from "./scanGenerationState";
 
 const readSummary = cache((id: string, version: string) => getCloudflareScanSummary(id, version));
 const cachedVersions = unstable_cache(async (id: string, registry?: MarketplaceRegistry) => listMarketplaceVersions(id, registry), ["registry-versions-v3"], { revalidate: 900, tags: ["registry-versions"] });
@@ -471,6 +472,7 @@ export async function getPublishedVersionScanProduct(id: string, version: string
   if (requestedScanId && cloudflarePrivateAvailable()) {
     const exact = await getCloudflarePublishedScanProduct(id, version, requestedScanId).catch(() => null);
     if (exact && matches(objectValue(exact.scan), requestedScanId)) return attachReportNotice(exact);
+    if (freshScanGenerationRequested()) return null;
   }
 
   // The attested public snapshot can contain older exact published scan IDs.
@@ -506,6 +508,7 @@ export async function getPublishedVersionScanProduct(id: string, version: string
   // Legacy SQL: require an explicit release membership and its gate, then
   // verify the row matches that release's build/policy and exact artifact.
   // No scan_job_results or request-scoped client is used here.
+  if (freshScanGenerationRequested()) return null;
   const legacyId = requestedScanId || (matches(identity) ? scanId : "");
   const db = publicDb();
   if (!legacyId || !db) return null;
@@ -552,6 +555,9 @@ async function getVersionScanProductWithoutNotice(id: string, version: string, s
     const authorizedReport = await getCloudflareAuthorizedScanProduct(id, version, scanId, options.authorizedUserId, options.guestTrialToken).catch(() => null);
     if (authorizedReport) return authorizedReport;
   }
+  // A fresh writer miss is authoritative. Neither an unrelated SQL provider
+  // nor the legacy mirror can reinterpret the exact scan identity / ACL.
+  if (freshScanGenerationRequested()) return null;
   const cloudflareProduct = await getPublicRegistryProduct(id);
   if (cloudflareProduct) {
     const scan = cloudflareProduct.scans?.find((item) => String(item.version || "") === version && String(item.scan?.id || "") === scanId);

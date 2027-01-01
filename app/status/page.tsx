@@ -9,6 +9,8 @@ import { getPublicStatus, type ServiceState } from "@/lib/publicStatus";
 import type { Metadata } from "next";
 import styles from "./status.module.css";
 
+// Keep the health result in the initial HTML. A route-level loading boundary
+// would require React's streamed replacement scripts to reveal it.
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
@@ -108,12 +110,12 @@ export default async function StatusPage() {
           </div>
         ) : (
           <div className={styles.empty}>
-            <CheckCircle2 />
+            <CircleHelp />
             <div>
-              <strong>No published incidents.</strong>
+              <strong>No incidents returned by this check.</strong>
               <p>
-                There are no incident records in the public log. Service checks
-                above remain the authoritative current signal.
+                An empty result does not verify incident-log availability. Use
+                the service checks above for the current measured signals.
               </p>
             </div>
           </div>

@@ -14,9 +14,11 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 import { gunzipSync } from "node:zlib";
 import { parseCookies, privateDb, newId, nowIso, requestIsSecure, sessionHash, type AppAuthUser, type PrivateDatabase } from "@/lib/cloudflarePrivate";
 import { runtimeEnv } from "@/lib/runtimeEnv";
+import { freshScanGenerationRequested, FreshScanGenerationUnavailableError } from "./scanGenerationState";
+import { attemptBindings, callbackReceipt, FreshScanAttemptMismatchError, FreshScanAttemptStorageError, runningAttemptPredicate, sameScanAttempt, parseScanAttempt, type FreshCallbackFence } from "./scanAttemptFence";
 import { deepScanSupportError, resolveMarketplaceExtension, type MarketplaceRegistry } from "@/lib/marketplace";
 import { DeepScanUnsupportedError } from "@/lib/deepScanSupport";
-import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct } from "@/lib/cloudflareRegistry";
+import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct, getCloudflareRegistrySection } from "@/lib/cloudflareRegistry";
 import { markCloudflareRunnerClaimed, markCloudflareRunnerCompleted, markCloudflareRunnerError, recordCloudflareRunnerHeartbeat } from "@/lib/cloudflareRunnerStatus";
 import { dispatchGithubDeepScan } from "@/lib/cloudflareGithubDispatch";
 import { publicCanonicalError } from "@/lib/publicCanonicalContract";
@@ -34,9 +36,13 @@ export type CloudflareCanonicalJobInput = {
   scan_purpose: "benchmark" | "public_intelligence";
   scanner_build: string;
   target_platform: string;
+  registry?: "vs-marketplace" | "openvsx";
 };
 
 export function cloudflarePrivateAvailable(): boolean {
+  // Provider-selection predicate, not a health check: a declared fresh
+  // generation must never silently jump to a different write provider.
+  if (freshScanGenerationRequested()) return true;
   try { privateDb(); return true; } catch { return false; }
 }
 
@@ -75,8 +81,95 @@ export async function getCloudflareGuestJobForRelease(extensionId: string, versi
 const canonicalWork = "requested_by IS NULL AND scan_purpose IN ('benchmark','public_intelligence')";
 const missingBatchAttempts = /no such table: (?:main\.)?app_scan_batch_attempts\b/i;
 
+// Fresh-only admission. Resolve and validate the complete input before writing.
+// The existing schema has no unique active-job identity; exact read guards in
+// the atomic D1 batch abort on concurrent enqueue/terminal turnover. A failed
+// or uncertain batch is NOT a signal to retry: reconcile the isolated writer.
+async function enqueueFreshCanonicalJobs(db: PrivateDatabase, jobs: readonly CloudflareCanonicalJobInput[]): Promise<Row[]> {
+  const seen = new Set<string>();
+  const plan: Array<{ requested: CloudflareCanonicalJobInput; extensionId: string; existing: Row | null; id: string }> = [];
+  const activePredicate = `id IN (SELECT job_id FROM app_fresh_scan_job_identity WHERE registry=? AND extension_id=? AND version=? AND target_platform=?) AND profile='deep' AND ${canonicalWork} AND status IN ('queued','running')`;
+  // An active provider-less row is ambiguous, not a provider to infer or rebind.
+  const orphanPredicate = `extension_id=? COLLATE NOCASE AND version=? AND profile='deep' AND ${canonicalWork} AND status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM app_fresh_scan_job_identity i WHERE i.job_id=app_scan_jobs.id)`;
+  // One compact catalog snapshot per batch, not one hydrated report per ID.
+  // Catalog-only discovered extensions can be admitted without an old report.
+  // This checks identity only; it does not prove version/provider bytes.
+  const catalog = await getCloudflareRegistrySection<unknown>("catalog");
+  const entries = Array.isArray(catalog) ? catalog :
+    catalog && typeof catalog === "object" && "catalog" in catalog && Array.isArray(catalog.catalog) ? catalog.catalog : null;
+  if (!entries) throw new Error("Fresh canonical catalog unavailable.");
+  const indexed = new Map<string, string | null>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || typeof entry.id !== "string") continue;
+    const key = entry.id.toLowerCase();
+    indexed.set(key, indexed.has(key) ? null : entry.id);
+  }
+  for (const requested of jobs) {
+    // Never issue marketplace or report hydration fallback in fresh admission.
+    const extensionId = indexed.get(requested.extension_id.toLowerCase());
+    if (!extensionId || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$/.test(extensionId))
+      throw new Error("Fresh canonical identity unavailable or ambiguous.");
+    if ((requested.registry !== "vs-marketplace" && requested.registry !== "openvsx") ||
+        !/^[a-z0-9][a-z0-9-]{0,31}$/.test(requested.target_platform) ||
+        (requested.registry === "openvsx" && requested.target_platform !== "universal"))
+      throw new Error("Fresh provider identity unavailable.");
+    const slot = [requested.registry, extensionId.toLowerCase(), requested.version, requested.target_platform];
+    const key = JSON.stringify(slot);
+    if (seen.has(key)) throw new Error("Fresh canonical input contains duplicate identity.");
+    seen.add(key);
+    const active = (await db.prepare("SELECT * FROM app_scan_jobs WHERE " + activePredicate)
+      .bind(...slot).all<Row>()).results;
+    if (await db.prepare("SELECT id FROM app_scan_jobs WHERE " + orphanPredicate + " LIMIT 1")
+      .bind(extensionId, requested.version).first<Row>()) throw new Error("Fresh provider-less active identity ambiguous.");
+    if (active.length > 1) throw new Error("Fresh canonical active identity ambiguous.");
+    const existing = active[0] ?? null;
+    // No rebinding a queued job under an unverified scanner/provider contract.
+    if (existing && (existing.extension_id !== extensionId || existing.expected_scanner_build !== requested.scanner_build ||
+        String(existing.target_platform || "") !== requested.target_platform || existing.scan_purpose !== requested.scan_purpose))
+      throw new Error("Fresh canonical identity conflict.");
+    plan.push({ requested, extensionId, existing, id: existing ? String(existing.id) : newId() });
+  }
+
+  const statements: unknown[] = [];
+  const now = nowIso();
+  const queued: Row[] = [];
+  for (const { requested, extensionId, existing, id } of plan) {
+    const { version, scan_purpose, scanner_build, target_platform, registry } = requested;
+    const slot = [registry, extensionId.toLowerCase(), version, target_platform];
+    if (existing) {
+      // No-op if the previously observed row remains the only exact active
+      // identity. If the read raced, an attempted NULL id violates the schema's
+      // PRIMARY KEY NOT NULL, rolling back every statement in the D1 batch.
+      statements.push(db.prepare(`INSERT INTO app_scan_jobs(id,extension_id,version,created_at,updated_at)
+        SELECT NULL,?,?,?,? WHERE (SELECT COUNT(*) FROM app_scan_jobs WHERE ${activePredicate})<>1
+        OR EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${orphanPredicate})
+        OR NOT EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${activePredicate} AND id=? AND extension_id=? COLLATE BINARY
+          AND expected_scanner_build=? AND COALESCE(target_platform,'')=? AND scan_purpose=? AND status=?)`)
+        .bind(extensionId,version,now,now,...slot,extensionId,version,...slot,id,extensionId,scanner_build,target_platform,scan_purpose,existing.status));
+      queued.push({ ...existing, registry, deduplicated: true });
+      continue;
+    }
+    // The same NOT NULL guard aborts if another admission committed an
+    // active identity after our read. No partial cohort or second job is
+    // accepted. A completed identity is not a persistent idempotency key.
+    statements.push(db.prepare(`INSERT INTO app_scan_jobs(id,extension_id,version,profile,status,lifecycle_stage,requester_hash,scan_purpose,expected_scanner_build,target_platform,created_at,updated_at,last_event_at)
+      VALUES(CASE WHEN EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${activePredicate}) OR EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${orphanPredicate}) THEN NULL ELSE ? END,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(...slot,extensionId,version,id,extensionId,version,"deep","queued","queued",`canonical-${scan_purpose}`,scan_purpose,scanner_build,target_platform,now,now,now));
+    statements.push(db.prepare("INSERT INTO app_fresh_scan_job_identity(job_id,registry,extension_id,version,target_platform,scanner_build,scan_purpose) VALUES(?,?,?,?,?,?,?)")
+      .bind(id,registry,extensionId.toLowerCase(),version,target_platform,scanner_build,scan_purpose));
+    statements.push(db.prepare("INSERT INTO app_scan_job_events(job_id,stage,event_type,detail_json,created_at) VALUES(?,?,?,?,?)")
+      .bind(id,"queued","canonical_created",JSON.stringify({ extension_id: extensionId,version,registry,target_platform,scan_purpose,scanner_build }),now));
+    queued.push({ id, extension_id: extensionId,version,registry,target_platform,scan_purpose,status:"queued",deduplicated:false });
+  }
+  const writes = await db.batch(statements);
+  if (writes.length !== statements.length || writes.some(write => write.success !== true))
+    throw new Error("Fresh canonical batch outcome unavailable.");
+  return queued;
+}
+
 export async function enqueueCloudflareCanonicalJobs(jobs: readonly CloudflareCanonicalJobInput[]): Promise<Row[]> {
   const db = privateDb();
+  if (freshScanGenerationRequested()) return enqueueFreshCanonicalJobs(db, jobs);
   const queued: Row[] = [];
   for (const requested of jobs) {
     const product = await getCloudflareRegistryProduct<{ extension?: Row }>(requested.extension_id);
@@ -113,6 +206,9 @@ export async function enqueueCloudflareCanonicalJobs(jobs: readonly CloudflareCa
 
 export async function queueCloudflareDeepScan(extensionId: string, requestedVersion: string | undefined, request: Request, user: AppAuthUser, force = false, scanPurpose: "user_request" | "team_badge" = "user_request"): Promise<Row> {
   const db = privateDb();
+  // Public intake cannot claim that the current production scanner can run
+  // a fresh staging job. Await generation-aware dispatch interoperability.
+  if (freshScanGenerationRequested()) throw new FreshScanGenerationUnavailableError();
   const catalog = await getCloudflareRegistryCatalogExtension<{ id?: string; latest_version?: string }>(extensionId);
   // The D1 catalog knows identity and version, but it does not certify that a
   // Marketplace package contains the VS Code manifest required by Deep Scan.
@@ -183,6 +279,7 @@ export class GuestTrialLimitError extends Error {
 export async function queueCloudflareGuestDeepScan(extensionId: string, requestedVersion: string | undefined, request: Request, trialToken: string, force = false): Promise<Row> {
   if (!trialToken) throw new Error("A trial session is required.");
   const db = privateDb();
+  if (freshScanGenerationRequested()) throw new FreshScanGenerationUnavailableError();
   const trialKey = requesterHash(request);
   const trial = await cloudflareGuestTrialStatus(request);
   const catalog = await getCloudflareRegistryCatalogExtension<{ id?: string; latest_version?: string }>(extensionId);
@@ -219,6 +316,9 @@ export async function queueCloudflareGuestDeepScan(extensionId: string, requeste
 
 export async function dispatchCloudflareDeepScan(jobId: string, minimumIntervalSeconds = 0): Promise<boolean> {
   const db = privateDb();
+  // Never dispatch a fresh staging writer's job to the existing main scanner
+  // workflow, which has no generation/origin-bound dispatch contract.
+  if (freshScanGenerationRequested()) return false;
   let job: Row | null;
   try {
     job = await db.prepare(`SELECT dispatch_count,updated_at,status,
@@ -268,27 +368,30 @@ export async function cloudflareScanProgress(job: Row): Promise<Row> {
 export async function claimCloudflareJob(input: { runnerId: string; jobId: string | null; githubRunId: number | null; githubSha: string }): Promise<Row | null> {
   const db = privateDb();
   const scannerBuild = input.githubSha.trim().toLowerCase();
+  const fresh = freshScanGenerationRequested();
+  if (fresh && !parseScanAttempt({ attempt_count: 1, runner_id: input.runnerId, github_run_id: input.githubRunId, scanner_build: input.githubSha })) throw new FreshScanAttemptMismatchError();
+  const attemptGuard = fresh ? " AND typeof(attempt_count)=\'integer\' AND attempt_count>=0 AND attempt_count<9007199254740991 AND id IN (SELECT id FROM app_fresh_provider_claim_candidates)" : "";
   const now = nowIso();
   // Claim and select in one write statement. The previous SELECT-then-UPDATE
   // sequence made every worker read the queue twice and allowed concurrent
   // workers to race over the same oldest row. UPDATE ... RETURNING is both
   // atomic and materially cheaper under D1's row-read limits.
-  const claimedJobColumns = "id,extension_id,version,target_platform,scan_purpose,expected_scanner_build";
+  const claimedJobColumns = "id,extension_id,version,target_platform,scan_purpose,expected_scanner_build" + (freshScanGenerationRequested() ? ",attempt_count,runner_id,github_run_id,(SELECT registry FROM app_fresh_scan_job_identity WHERE job_id=app_scan_jobs.id) AS registry" : "");
   const statement = input.jobId
     ? `UPDATE app_scan_jobs
        SET status='running',lifecycle_stage='running',runner_id=?,github_run_id=?,attempt_count=attempt_count+1,started_at=COALESCE(started_at,?),updated_at=?,last_event_at=?
-       WHERE id=? AND status='queued' AND expected_scanner_build=?
+       WHERE id=? AND status='queued' AND expected_scanner_build=?${attemptGuard}
        RETURNING ${claimedJobColumns}`
     : `UPDATE app_scan_jobs
        SET status='running',lifecycle_stage='running',expected_scanner_build=COALESCE(expected_scanner_build,?),runner_id=?,github_run_id=?,attempt_count=attempt_count+1,started_at=COALESCE(started_at,?),updated_at=?,last_event_at=?
-       WHERE id=(SELECT id FROM app_scan_jobs WHERE status='queued' AND expected_scanner_build=? ORDER BY created_at LIMIT 1)
+       WHERE id=(SELECT id FROM app_scan_jobs WHERE status='queued' AND expected_scanner_build=?${attemptGuard} ORDER BY created_at LIMIT 1)
        AND status='queued'
        RETURNING ${claimedJobColumns}`;
   const values = input.jobId
     ? [input.runnerId, input.githubRunId, now, now, now, input.jobId, scannerBuild]
     : [scannerBuild, input.runnerId, input.githubRunId, now, now, now, scannerBuild];
   let job = await db.prepare(statement).bind(...values).first<Row>();
-  if (!job && input.jobId) {
+  if (!fresh && !job && input.jobId) {
     // User-created jobs may be explicitly targeted before a build is bound.
     // Bind them only when the id is exact and still queued; never broaden the
     // canonical/public path with an OR predicate.
@@ -298,7 +401,7 @@ export async function claimCloudflareJob(input: { runnerId: string; jobId: strin
        RETURNING ${claimedJobColumns}`;
     job = await db.prepare(unboundExplicitStatement).bind(scannerBuild, input.runnerId, input.githubRunId, now, now, now, input.jobId).first<Row>();
   }
-  if (!job && !input.jobId) {
+  if (!fresh && !job && !input.jobId) {
     // User-created jobs may not yet be bound to a scanner build. Keep that
     // compatibility path separate so publication workers never scan the whole
     // queue through an OR predicate that defeats the claim index.
@@ -330,8 +433,41 @@ export async function claimCloudflareJob(input: { runnerId: string; jobId: strin
   return job;
 }
 
-export async function saveCloudflareScanResult(jobId: string, bundle: Bundle, preparedPayload?: unknown): Promise<string> {
+// A terminal receipt must match the exact authenticated bytes and the persisted
+// attempt, not merely the fact that a row with this job ID was once published.
+export async function freshCallbackAdmission(db: PrivateDatabase, jobId: string, fence: FreshCallbackFence, failure: boolean): Promise<{ status: "absent" | "unclaimed" | "running" | "failed" | "complete"; scanId?: string }> {
+  const state = await db.prepare(`SELECT j.status,j.attempt_count,j.runner_id,j.github_run_id,j.expected_scanner_build,r.scan_id,
+    i.registry,i.extension_id AS provider_extension_id,i.version AS provider_version,i.target_platform AS provider_platform,
+    CASE WHEN j.status IN ('failed','complete') THEN EXISTS (
+      SELECT 1 FROM app_scan_job_events e WHERE e.job_id=j.id AND e.event_type=?
+        AND e.detail_json=json_object('scan_id',r.scan_id,'scan_attempt',json(?),'callback_sha256',?)
+    ) ELSE 0 END AS exact_receipt
+    FROM app_scan_jobs j LEFT JOIN app_scan_reports r ON r.job_id=j.id
+    LEFT JOIN app_fresh_scan_job_identity i ON i.job_id=j.id AND i.extension_id=lower(j.extension_id)
+      AND i.version=j.version AND i.target_platform=j.target_platform AND i.scanner_build=j.expected_scanner_build AND i.scan_purpose=j.scan_purpose
+      AND j.requested_by IS NULL AND j.profile=\'deep\'
+    WHERE j.id=? LIMIT 1`)
+    .bind(failure ? "worker_failed" : "result_published", JSON.stringify(fence.attempt), fence.bodySha256, jobId).first<Row>().catch((error: unknown) => { throw new FreshScanAttemptStorageError(error); });
+  if (!state) return { status: "absent" };
+  if (state.registry !== "openvsx" && state.registry !== "vs-marketplace") throw new FreshScanAttemptMismatchError();
+  if (!failure && (!fence.providerRequest ||
+    fence.providerRequest.extension_id !== state.provider_extension_id || fence.providerRequest.version !== state.provider_version ||
+    fence.providerRequest.registry !== state.registry || fence.providerRequest.target_platform !== state.provider_platform))
+    throw new FreshScanAttemptMismatchError();
+  if (state.status === "queued") return { status: "unclaimed" };
+  if (!sameScanAttempt(state, fence.attempt)) throw new FreshScanAttemptMismatchError();
+  if (state.status === "running" && !state.scan_id) return { status: "running" };
+  if (Number(state.exact_receipt) === 1) {
+    if (state.status === "complete" && state.scan_id && !failure) return { status: "complete", scanId: String(state.scan_id) };
+    if (state.status === "failed" && !state.scan_id && failure) return { status: "failed" };
+  }
+  throw new FreshScanAttemptMismatchError();
+}
+
+export async function saveCloudflareScanResult(jobId: string, bundle: Bundle, preparedPayload?: unknown, fence?: FreshCallbackFence): Promise<string> {
   const db = privateDb();
+  if (freshScanGenerationRequested()) throw new FreshScanGenerationUnavailableError();
+  if (freshScanGenerationRequested() !== Boolean(fence)) throw new FreshScanGenerationUnavailableError();
   const state = await db
     .prepare(`SELECT j.*,r.scan_id AS existing_scan_id
               FROM app_scan_jobs j
@@ -339,16 +475,26 @@ export async function saveCloudflareScanResult(jobId: string, bundle: Bundle, pr
               WHERE j.id=?
               LIMIT 1`)
     .bind(jobId)
-    .first<Row>();
+    .first<Row>().catch((error: unknown) => { if (fence) throw new FreshScanAttemptStorageError(error); throw error; });
   // GitHub retries callbacks after a network timeout. The first request may
   // have committed the report even when the runner never received its 200
   // response, so a replay must be a successful no-op.
-  if (state?.existing_scan_id) return String(state.existing_scan_id);
+  if (!fence && state?.existing_scan_id) return String(state.existing_scan_id);
+  if (fence) {
+    if (!state || !sameScanAttempt(state, fence.attempt)) throw new FreshScanAttemptMismatchError();
+    if (state.existing_scan_id) {
+      const replay = await freshCallbackAdmission(db, jobId, fence, false);
+      if (replay.status === "complete" && replay.scanId) return replay.scanId;
+      throw new FreshScanAttemptMismatchError();
+    }
+    if (state.status !== "running") throw new FreshScanAttemptMismatchError();
+  }
   const job = state;
   if (!job) throw new Error("Scan job was not found.");
   const detail = singleExtension(bundle.extensions);
   if (!detail) throw new Error("Scanner bundle must contain exactly one extension detail.");
   const metadata = jsonObject(bundle.metadata);
+  if (fence && metadata.scanner_build !== fence.attempt.scanner_build) throw new Error("Scanner result does not match the claimed scanner build.");
   const scanPurpose = String(job.scan_purpose || "");
   if (["public_intelligence", "benchmark"].includes(scanPurpose)) {
     const expectedBuild = String(job.expected_scanner_build || "").trim().toLowerCase();
@@ -374,6 +520,7 @@ export async function saveCloudflareScanResult(jobId: string, bundle: Bundle, pr
     if (preparedMode) throw new PreparedReportStorageUnavailable("Prepared object writer binding is unavailable.");
     throw error;
   }
+  if (fence && (objectBucket || preparedMode || preparedPayload !== undefined)) throw new FreshScanGenerationUnavailableError();
   // This independent opt-in must never silently recompress reports inside a
   // Worker or downgrade storage when a scanner build/binding is incompatible.
   if (preparedMode && (!objectBucket || preparedPayload === undefined)) {
@@ -394,6 +541,35 @@ export async function saveCloudflareScanResult(jobId: string, bundle: Bundle, pr
     storedPreviews.push(prepared ? { ...preview, content: JSON.stringify(prepared.previews[index]) }
       : objectBucket ? { ...preview, content: JSON.stringify(await stageReportObject(objectBucket, JSON.stringify(preview.content))) }
         : preview);
+  }
+  if (fence) {
+    // D1 batch is one transaction. First, compare-and-insert the report only
+    // if the exact attempt is still running. Every dependent write is anchored
+    // to this newly generated scan ID: if the first statement affects no rows,
+    // the entire batch is a no-op, even if another runner has reclaimed the job.
+    const ownsReport = "EXISTS (SELECT 1 FROM app_scan_reports WHERE scan_id=? AND job_id=?)";
+    try {
+      const writes = await db.batch([
+        db.prepare("INSERT INTO app_scan_reports(scan_id,job_id,extension_id,version,artifact_sha256,report_json,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_scan_jobs WHERE " + runningAttemptPredicate + ")")
+          .bind(scanId, jobId, extensionId, version, artifactSha, storedReportJson, now, ...attemptBindings(jobId, fence)),
+        ...(reportChunks.length > 1 ? reportChunks.map((content, chunkIndex) =>
+          db.prepare("INSERT INTO app_scan_report_chunks(scan_id,chunk_index,content) SELECT ?,?,? WHERE " + ownsReport).bind(scanId, chunkIndex, content, scanId, jobId)) : []),
+        ...storedPreviews.map((preview) => db.prepare("INSERT INTO app_scan_report_previews(scan_id,path,content,content_sha256,truncated,created_at) SELECT ?,?,?,?,?,? WHERE " + ownsReport)
+          .bind(scanId, preview.path, preview.content, preview.content_sha256, preview.truncated ? 1 : 0, now, scanId, jobId)),
+        db.prepare("UPDATE app_scan_jobs SET status='complete',lifecycle_stage='completed',result_received_at=?,completed_at=?,updated_at=?,last_event_at=? WHERE id=? AND " + ownsReport)
+          .bind(now, now, now, now, jobId, scanId, jobId),
+        db.prepare("INSERT INTO app_scan_job_events(job_id,stage,event_type,detail_json,created_at) SELECT ?,?,?,?,? WHERE " + ownsReport)
+          .bind(jobId, "completed", "result_published", callbackReceipt(fence, scanId), now, scanId, jobId),
+      ]);
+      if (Number(writes[0]?.meta?.changes || 0) === 1) return scanId;
+    } catch (error) {
+      if (!isDuplicateCloudflareReport(error)) throw new FreshScanAttemptStorageError(error);
+    }
+    // An exact concurrent delivery can commit first. Anything other than an
+    // exact durable receipt is a stale/conflicting callback, not a success.
+    const replay = await freshCallbackAdmission(db, jobId, fence, false);
+    if (replay.status === "complete" && replay.scanId) return replay.scanId;
+    throw new FreshScanAttemptMismatchError();
   }
   try {
     await db.batch([
@@ -792,9 +968,25 @@ export async function getCloudflareSourcePreview(extensionId: string, version: s
   return archive ? read(archive) : null;
 }
 
-export async function failCloudflareScan(jobId: string, error: string): Promise<void> {
+export async function failCloudflareScan(jobId: string, error: string, fence?: FreshCallbackFence): Promise<void> {
   const now = nowIso();
   const db = privateDb();
+  if (freshScanGenerationRequested() !== Boolean(fence)) throw new FreshScanGenerationUnavailableError();
+  if (fence?.providerRequest) throw new FreshScanAttemptMismatchError();
+  if (fence) {
+    // Record the receipt before updating the row, in the same D1 transaction.
+    // Both predicates see the exact current running attempt or both are no-ops.
+    const writes = await db.batch([
+      db.prepare("INSERT INTO app_scan_job_events(job_id,stage,event_type,detail_json,created_at) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_scan_jobs WHERE " + runningAttemptPredicate + ")")
+        .bind(jobId, "failed", "worker_failed", callbackReceipt(fence, null), now, ...attemptBindings(jobId, fence)),
+      db.prepare("UPDATE app_scan_jobs SET status='failed',lifecycle_stage='failed',error=?,callback_error=?,completed_at=?,updated_at=?,last_event_at=? WHERE " + runningAttemptPredicate)
+        .bind(error.slice(0, 2000), error.slice(0, 2000), now, now, now, ...attemptBindings(jobId, fence)),
+    ]).catch((error: unknown) => { throw new FreshScanAttemptStorageError(error); });
+    if (Number(writes[1]?.meta?.changes || 0) === 1) return;
+    const replay = await freshCallbackAdmission(db, jobId, fence, true);
+    if (replay.status === "failed") return;
+    throw new FreshScanAttemptMismatchError();
+  }
   // A worker can report a failure after a retry has already committed the
   // result. Never let that late callback regress a durable success back to
   // failed; only the queued/running owner may make this transition.

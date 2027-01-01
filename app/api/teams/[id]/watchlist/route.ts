@@ -13,6 +13,34 @@ import { getVersionScanProduct } from "@/lib/productData";
 import { serverDb } from "@/lib/supabaseServer";
 import { teamApiError } from "@/lib/teamApiError";
 
+// Accept timestamped evidence only; Date.parse alone normalizes impossible
+// days such as February 30 and accepts timezone-ambiguous local strings.
+function monitoringTimestamp(value: unknown): number {
+  if (typeof value !== "string") return NaN;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match) return NaN;
+  const calendar = Date.parse(match[1] + "T00:00:00Z");
+  if (!Number.isFinite(calendar) || new Date(calendar).toISOString().slice(0, 10) !== match[1]) return NaN;
+  return Date.parse(value);
+}
+
+// A previously successful refresh is not proof of current coverage once its
+// next scheduled deadline has passed. Keep the evidence timestamps visible,
+// but never persist a synthetic status or write to the scheduler here.
+function monitoringFreshness<T extends Record<string, unknown>>(health: T): T | (T & { status: string; error: string }) {
+  if (health.status !== "healthy") return health;
+  const now = Date.now();
+  const last = monitoringTimestamp(health.last_checked_at);
+  const next = monitoringTimestamp(health.next_check_at);
+  if (!Number.isFinite(last) || !Number.isFinite(next) || last > now || next <= last || next - last > 6 * 60 * 60 * 1000) {
+    return { ...health, status: "degraded", error: "The registry check schedule could not be verified." };
+  }
+  if (next <= now) {
+    return { ...health, status: "degraded", error: "The expected registry check is overdue. New releases may not have been observed." };
+  }
+  return health;
+}
+
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const { user, provider } = await authenticated(request); const { id } = await context.params;
@@ -23,7 +51,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         && ["healthy", "degraded", "unknown"].includes(String(state.monitoring.status))
         ? state.monitoring as Record<string, unknown>
         : null;
-      return NextResponse.json({ items: state.watchlist, health: monitoring || { status: "unknown", last_checked_at: null, next_check_at: null, cadence_hours: 6, error: "Monitoring has not completed its first scheduled check." } });
+      return NextResponse.json({ items: state.watchlist, health: monitoringFreshness(monitoring || { status: "unknown", last_checked_at: null, next_check_at: null, cadence_hours: 6, error: "Monitoring has not completed its first scheduled check." }) });
     }
     const db=serviceDb();
     const [{ data, error }, refreshResult] = await Promise.all([
@@ -33,9 +61,25 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (error) throw error;
     const latest=new Map<string,Record<string,unknown>>();
     for(const row of (refreshResult.data||[]) as Array<Record<string,unknown>>){const registry=String(row.registry||"");if(registry&&!latest.has(registry))latest.set(registry,row)}
-    const refreshes=[...latest.values()]; const completed=refreshes.map((row)=>String(row.completed_at||"")).filter(Boolean).sort().at(-1)||null;
-    const failed=refreshes.find((row)=>String(row.status)==="failed"); const next=completed?new Date(new Date(completed).getTime()+6*60*60*1000).toISOString():null;
-    return NextResponse.json({ items: data || [], health:{status:failed?"degraded":completed?"healthy":"unknown",last_checked_at:completed,next_check_at:next,cadence_hours:6,error:failed?String(failed.error||"A registry refresh failed."):null} });
+    // The legacy path observes provider refresh history, not per-watch checks.
+    // Missing or incomplete provider evidence cannot certify aggregate health.
+    const expected = ["vs-marketplace", "openvsx"].map(source => latest.get(source));
+    const now = Date.now();
+    const complete = expected.map(row => {
+      if (row?.status !== "complete") return NaN;
+      const completedAt = monitoringTimestamp(row.completed_at);
+      const startedAt = row.started_at == null ? null : monitoringTimestamp(row.started_at);
+      return Number.isFinite(completedAt) && completedAt <= now
+        && (startedAt === null || (Number.isFinite(startedAt) && startedAt <= completedAt)) ? completedAt : NaN;
+    });
+    const bothComplete = complete.every(Number.isFinite);
+    // The oldest successful source sets the next required check, not the newest.
+    const completed = bothComplete ? new Date(Math.min(...complete)).toISOString() : null;
+    const next = completed ? new Date(Date.parse(completed) + 6 * 60 * 60 * 1000).toISOString() : null;
+    const health = refreshResult.error
+      ? { status: "unknown", last_checked_at: null, next_check_at: null, cadence_hours: 6, error: "Registry check history is unavailable." }
+      : { status: bothComplete ? "healthy" : expected.some(Boolean) ? "degraded" : "unknown", last_checked_at: completed, next_check_at: next, cadence_hours: 6, error: bothComplete ? null : "Latest completed registry refresh evidence is missing or incomplete for one or both providers." };
+    return NextResponse.json({ items: data || [], health: monitoringFreshness(health) });
   } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Team watchlist lookup failed." }, { status: 403 }); }
 }
 

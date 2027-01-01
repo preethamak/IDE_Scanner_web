@@ -4,6 +4,8 @@ import { serviceDb } from "@/lib/supabase";
 import { benchmarkRows } from "@/lib/websiteBenchmarkRows";
 import { classifyD1ScanQueueError, scanQueueFailureResponse } from "@/lib/d1ScanQueueError";
 import { cloudflarePrivateAvailable, enqueueCloudflareCanonicalJobs } from "@/lib/cloudflareDeepScan";
+import { privateDb } from "@/lib/cloudflarePrivate";
+import { freshScanGenerationId, freshScanGenerationRequested, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,11 +26,16 @@ const allowedPurposes = new Set(["benchmark", "public_intelligence"]);
 
 export async function POST(request: Request) {
   if (!validRunnerSecret(request.headers.get("authorization"))) return NextResponse.json({ error: "Unauthorized runner." }, { status: 401 });
-  const payload = await request.json().catch(() => ({})) as { jobs?: RequestedJob[] };
+  const payload = await request.json().catch(() => ({})) as { jobs?: RequestedJob[]; scan_generation?: unknown };
   if (!Array.isArray(payload.jobs) || payload.jobs.length < 1 || payload.jobs.length > 50) {
     return NextResponse.json({ error: "Provide between 1 and 50 canonical scan jobs." }, { status: 400 });
   }
 
+  if (freshScanGenerationRequested() && payload.jobs.some(job => !job || typeof job !== "object" || Array.isArray(job) ||
+    (job.registry !== "vs-marketplace" && job.registry !== "openvsx") ||
+    typeof job.target_platform !== "string" || !targetPlatformPattern.test(job.target_platform) ||
+    (job.registry === "openvsx" && job.target_platform !== "universal")))
+    return NextResponse.json({ error: "Fresh jobs require an explicit registry and platform." }, { status: 400 });
   const jobs = payload.jobs.map(normalizeJob);
   if (jobs.some((job) => !job)) return NextResponse.json({ error: "One or more scan jobs are invalid." }, { status: 400 });
   const normalized = jobs as Array<{ extension_id: string; version: string; scan_purpose: "benchmark" | "public_intelligence"; registry: "vs-marketplace" | "openvsx"; scanner_build: string; target_platform: string }>;
@@ -38,11 +45,22 @@ export async function POST(request: Request) {
     if (!frozen) return NextResponse.json({ error: `Benchmark artifact is not frozen: ${job.extension_id}@${job.version}` }, { status: 400 });
   }
 
+  // A generation-aware runner must not accidentally claim/write on an old
+  // endpoint. Legacy callers omit this field; any explicit value is rejected.
+  if (!freshScanGenerationRequested() && Object.hasOwn(payload, "scan_generation"))
+    return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+
   if (cloudflarePrivateAvailable()) {
     try {
+      const generation = freshScanGenerationId();
+      if (generation) {
+        privateDb();
+        if (!freshScanRequestOriginMatches(request) || payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+      }
       const queued = await enqueueCloudflareCanonicalJobs(normalized);
-      return NextResponse.json({ jobs: queued });
+      return NextResponse.json({ jobs: queued, ...(generation ? { scan_generation: generation } : {}) });
     } catch (error) {
+      if (error instanceof FreshScanGenerationUnavailableError) return NextResponse.json(scanGenerationUnavailableResponse(), { status: 503, headers: { "Cache-Control": "no-store" } });
       const failure = classifyD1ScanQueueError(error);
       console.error("Cloudflare scan enqueue failed: " + failure);
       const response = scanQueueFailureResponse(failure);

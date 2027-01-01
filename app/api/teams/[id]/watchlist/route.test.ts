@@ -107,12 +107,64 @@ describe("team watchlist removal", () => {
     const watchOrder=vi.fn().mockResolvedValue({data:[{extension_id:"GitHub.copilot",baseline_version:"1.2.3",monitoring_state:"monitoring",last_event_at:"2026-08-06T12:00:00.000Z"}],error:null});
     const refreshLimit=vi.fn().mockResolvedValue({data:[{registry:"vs-marketplace",status:"complete",started_at:"2026-08-06T12:00:00.000Z",completed_at:"2026-08-06T12:17:00.000Z",error:null},{registry:"openvsx",status:"complete",started_at:"2026-08-06T12:00:00.000Z",completed_at:"2026-08-06T12:15:00.000Z",error:null}],error:null});
     mocks.from.mockImplementation((table:string)=>table==="team_watchlist_items"?{select:()=>({eq:()=>({order:watchOrder})})}:{select:()=>({order:()=>({limit:refreshLimit})})});
-    const response=await GET(new Request("http://localhost"),{params:Promise.resolve({id:"team-1"})});
-    expect(response.status).toBe(200);
-    const body=await response.json();
-    expect(body.health).toMatchObject({status:"healthy",last_checked_at:"2026-08-06T12:17:00.000Z",next_check_at:"2026-08-06T18:17:00.000Z",cadence_hours:6});
-    expect(body.items[0].last_event_at).toBe("2026-08-06T12:00:00.000Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-08-06T13:00:00.000Z"));
+    try {
+      const response=await GET(new Request("http://localhost"),{params:Promise.resolve({id:"team-1"})});
+      expect(response.status).toBe(200);
+      const body=await response.json();
+      expect(body.health).toMatchObject({status:"healthy",last_checked_at:"2026-08-06T12:15:00.000Z",next_check_at:"2026-08-06T18:15:00.000Z",cadence_hours:6});
+      expect(body.items[0].last_event_at).toBe("2026-08-06T12:00:00.000Z");
+      clock.mockReturnValue(Date.parse("2026-08-06T18:15:00.000Z"));
+      const overdue = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
+      expect(await overdue.json()).toMatchObject({ health: { status: "degraded", last_checked_at: "2026-08-06T12:15:00.000Z", next_check_at: "2026-08-06T18:15:00.000Z", error: expect.stringContaining("overdue") } });
+      const latestMarketplace = { registry: "vs-marketplace", status: "complete", completed_at: "2026-08-06T18:00:00.000Z" };
+      const oldOpenVsx = { registry: "openvsx", status: "complete", completed_at: "2026-08-06T11:00:00.000Z" };
+      refreshLimit.mockResolvedValueOnce({ data: [latestMarketplace, oldOpenVsx], error: null });
+      const partial = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
+      expect(await partial.json()).toMatchObject({ health: { status: "degraded", last_checked_at: "2026-08-06T11:00:00.000Z", next_check_at: "2026-08-06T17:00:00.000Z", error: expect.stringContaining("overdue") } });
+      for (const data of [
+        [latestMarketplace],
+        [latestMarketplace, { ...oldOpenVsx, status: "running" }, oldOpenVsx],
+        [latestMarketplace, { ...oldOpenVsx, completed_at: "2026-02-30T11:00:00.000Z" }],
+        [latestMarketplace, { ...oldOpenVsx, completed_at: "2026-08-06T19:00:00.000Z" }],
+        [latestMarketplace, { ...oldOpenVsx, started_at: "2026-08-06T11:01:00.000Z" }],
+        [latestMarketplace, { ...oldOpenVsx, started_at: "2026-02-30T11:00:00.000Z" }],
+      ]) {
+        refreshLimit.mockResolvedValueOnce({ data, error: null });
+        const missing = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
+        expect(await missing.json()).toMatchObject({ health: { status: "degraded", last_checked_at: null, next_check_at: null, error: expect.stringContaining("missing or incomplete") } });
+      }
+      refreshLimit.mockResolvedValueOnce({ data: [], error: new Error("fixture database unavailable") });
+      const unavailable = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
+      expect(await unavailable.json()).toMatchObject({ health: { status: "unknown", error: "Registry check history is unavailable." } });
+    } finally { clock.mockRestore(); }
   });
+  it.each([
+    ["valid", "2027-01-01T08:00:00.000Z", "2027-01-01T14:00:00.000Z", "healthy"],
+    ["deadline", "2027-01-01T06:00:00.000Z", "2027-01-01T12:00:00.000Z", "degraded"],
+    ["invalid next", "2027-01-01T08:00:00.000Z", "not a date", "degraded"],
+    ["future last", "2027-01-01T13:00:00.000Z", "2027-01-01T19:00:00.000Z", "degraded"],
+    ["reversed", "2027-01-01T08:00:00.000Z", "2027-01-01T07:00:00.000Z", "degraded"],
+    ["normalized impossible day", "2026-02-30T08:00:00.000Z", "2027-01-01T14:00:00.000Z", "degraded"],
+    ["ambiguous timezone", "2027-01-01T08:00:00", "2027-01-01T14:00:00.000Z", "degraded"],
+    ["extended cadence", "2027-01-01T08:00:00.000Z", "2027-01-02T14:00:00.000Z", "degraded"],
+  ])("reports a Cloudflare monitoring deadline honestly (%s)", async (_name, last, next, expected) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-01T12:00:00.000Z"));
+    try {
+      mocks.authenticated.mockResolvedValue({ user: { id: "analyst" }, provider: "cloudflare" });
+      const monitoring = { status: "healthy", last_checked_at: last, next_check_at: next, cadence_hours: 6, error: null };
+      const watchlist = [{ extension_id: "GitHub.copilot", last_observed_version: "1.2.3" }];
+      mocks.workspace.mockResolvedValue({ monitoring, watchlist });
+      const response = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body).toMatchObject({ items: watchlist, health: { status: expected, last_checked_at: last, next_check_at: next } });
+      if (expected === "degraded") expect(body.health.error).toMatch(/overdue|could not be verified/);
+      expect(monitoring.status).toBe("healthy");
+      expect(mocks.save).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+
   it("pins a Cloudflare watch to the requested historical scan instead of the latest release", async () => {
     mocks.authenticated.mockResolvedValue({ user: { id: "analyst" }, provider: "cloudflare" });
     const response = await POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ extension_id: "GitHub.copilot", version: "1.2.3", baseline_scan_id: "11111111-1111-4111-8111-111111111111" }) }), { params: Promise.resolve({ id: "team-1" }) });
