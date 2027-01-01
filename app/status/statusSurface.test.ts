@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 const read = (path: string) =>
   readFileSync(new URL(path, import.meta.url), "utf8");
@@ -11,8 +11,9 @@ describe("public status surface", () => {
     expect(page).toContain("status.incidents.map");
     expect(page).toContain('href="/api/status"');
   });
-  it("has honest loading and error states", () => {
-    expect(read("./loading.tsx")).toContain("without assuming unavailable");
+  it("keeps status in server-rendered HTML and has an honest error state", () => {
+    expect(existsSync(new URL("./loading.tsx", import.meta.url))).toBe(false);
+    expect(read("./page.tsx")).toContain("An unavailable signal is shown as unknown.");
     expect(read("./error.tsx")).toContain("This is not reported as");
   });
   it("uses a warm light motion-safe design", () => {
