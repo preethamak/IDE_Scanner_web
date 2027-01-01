@@ -122,7 +122,14 @@ describe("team watchlist removal", () => {
       refreshLimit.mockResolvedValueOnce({ data: [latestMarketplace, oldOpenVsx], error: null });
       const partial = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
       expect(await partial.json()).toMatchObject({ health: { status: "degraded", last_checked_at: "2026-08-06T11:00:00.000Z", next_check_at: "2026-08-06T17:00:00.000Z", error: expect.stringContaining("overdue") } });
-      for (const data of [[latestMarketplace], [latestMarketplace, { ...oldOpenVsx, status: "running" }, oldOpenVsx], [latestMarketplace, { ...oldOpenVsx, completed_at: "2026-02-30T11:00:00.000Z" }]]) {
+      for (const data of [
+        [latestMarketplace],
+        [latestMarketplace, { ...oldOpenVsx, status: "running" }, oldOpenVsx],
+        [latestMarketplace, { ...oldOpenVsx, completed_at: "2026-02-30T11:00:00.000Z" }],
+        [latestMarketplace, { ...oldOpenVsx, completed_at: "2026-08-06T19:00:00.000Z" }],
+        [latestMarketplace, { ...oldOpenVsx, started_at: "2026-08-06T11:01:00.000Z" }],
+        [latestMarketplace, { ...oldOpenVsx, started_at: "2026-02-30T11:00:00.000Z" }],
+      ]) {
         refreshLimit.mockResolvedValueOnce({ data, error: null });
         const missing = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
         expect(await missing.json()).toMatchObject({ health: { status: "degraded", last_checked_at: null, next_check_at: null, error: expect.stringContaining("missing or incomplete") } });
