@@ -374,15 +374,21 @@ describe("fresh scan generation through actual authenticated route entry points 
     const job = (await created.json()).jobs[0].id;
     const queued = snapshot(current);
     for (const bad of [
-      { github_run_id: null }, { github_sha: build.toUpperCase() }, { github_sha: build + "\n" }, { runner_id: "" },
+      { github_run_id: null }, { github_run_id: true }, { github_run_id: [7] }, { github_run_id: " 7" },
+      { github_run_id: "7e0" }, { github_run_id: "07" }, { github_run_id: "7\n" },
+      { github_sha: build.toUpperCase() }, { github_sha: build + "\n" }, { runner_id: "" },
+      { runner_id: ["fixture-runner"] }, { runner_id: "fixture-runner\n" },
+      { job_id: [job] }, { job_id: job + "\n" }, { job_id: "" },
     ]) {
       expect((await claim(jobRequest({ ...claimInput(job), ...bad, scan_generation: generation }))).status).toBe(400);
       expect(snapshot(current)).toEqual(queued);
     }
-    const claimed = await claim(jobRequest({ ...claimInput(job), scan_generation: generation }));
+    const claimed = await claim(jobRequest({ ...claimInput(job), github_run_id: "7", scan_generation: generation }));
+    expect(claimed.status).toBe(200);
     const attempt = (await claimed.json()).scan_attempt;
+    expect(attempt).toEqual(fixtureAttempt);
     const running = snapshot(current);
-    for (const bad of [undefined, null, { ...attempt, attempt_count: 0 }, { ...attempt, runner_id: "other" }, { ...attempt, github_run_id: 8 }, { ...attempt, scanner_build: "c".repeat(40) }]) {
+    for (const bad of [undefined, null, { ...attempt, extra: true }, { ...attempt, attempt_count: 0 }, { ...attempt, runner_id: "other" }, { ...attempt, github_run_id: 8 }, { ...attempt, scanner_build: "c".repeat(40) }]) {
       const rejected = await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: bad, error: "failure" }));
       expect(rejected.status).toBe(409);
       expect(snapshot(current)).toEqual(running);
@@ -393,6 +399,23 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect(await (await callback(signedCallback(failure))).json()).toEqual({ status: "failed" });
     expect((await callback(signedCallback({ ...failure, error: "changed failure" }))).status).toBe(409);
     expect(snapshot(current)).toEqual(failed);
+  });
+
+  it("does not acknowledge a semantic result rejection as a successful failure-body replay", async () => {
+    const created = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
+    const job = (await created.json()).jobs[0].id;
+    const claimed = await claim(jobRequest({ ...claimInput(job), scan_generation: generation }));
+    const attempt = (await claimed.json()).scan_attempt;
+    const bundle = validBundle();
+    bundle.metadata.scanner_build = build.toUpperCase();
+    const payload = { job_id: job, scan_generation: generation, scan_attempt: attempt, bundle };
+    expect((await callback(signedCallback(payload))).status).toBe(422);
+    const rejected = snapshot(current);
+    expect(rejected.jobs[0].status).toBe("failed");
+    expect(rejected.reports).toHaveLength(0);
+    expect((await callback(signedCallback(payload))).status).toBe(409);
+    expect((await callback(signedCallback({ job_id: job, scan_generation: generation, scan_attempt: attempt, error: "result rejected" }))).status).toBe(409);
+    expect(snapshot(current)).toEqual(rejected);
   });
 
   it("keeps archive-only jobs and reports read-only with exact ACL; rejects an unknown callback as absent, not a fake failure acknowledgement", async () => {
