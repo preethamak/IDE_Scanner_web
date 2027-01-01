@@ -64,7 +64,14 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     // The legacy path observes provider refresh history, not per-watch checks.
     // Missing or incomplete provider evidence cannot certify aggregate health.
     const expected = ["vs-marketplace", "openvsx"].map(source => latest.get(source));
-    const complete = expected.map(row => row?.status === "complete" ? monitoringTimestamp(row.completed_at) : NaN);
+    const now = Date.now();
+    const complete = expected.map(row => {
+      if (row?.status !== "complete") return NaN;
+      const completedAt = monitoringTimestamp(row.completed_at);
+      const startedAt = row.started_at == null ? null : monitoringTimestamp(row.started_at);
+      return Number.isFinite(completedAt) && completedAt <= now
+        && (startedAt === null || (Number.isFinite(startedAt) && startedAt <= completedAt)) ? completedAt : NaN;
+    });
     const bothComplete = complete.every(Number.isFinite);
     // The oldest successful source sets the next required check, not the newest.
     const completed = bothComplete ? new Date(Math.min(...complete)).toISOString() : null;
