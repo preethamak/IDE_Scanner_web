@@ -49,7 +49,7 @@ describe("actual scheduled Worker scan-maintenance handler (offline)", () => {
   });
   afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-  it.each([true, false])("fresh mode blocks cron queue/recovery even if current binding exists (%s)", async currentExists => {
+  it.each([true, false])("fresh mode quarantines every scheduled service even if current binding exists (%s)", async currentExists => {
     const current = fixture(), previous = fixture(), legacy = fixture(), registry = fixture();
     const fixtures = [current, previous, legacy, registry];
     const before = fixtures.map(snapshot);
@@ -73,16 +73,20 @@ describe("actual scheduled Worker scan-maintenance handler (offline)", () => {
     expect(fixtures.map(snapshot)).toEqual(before);
     expect(github).not.toHaveBeenCalled();
 
-    // Other scheduled services preserve their existing binding selection and
-    // invocation order. Their independent side effects are mocked in this test.
-    const selected = currentExists ? current.binding : registry.binding;
-    expect(nonScan.notifications).toHaveBeenCalledExactlyOnceWith(selected, undefined, undefined, "fixture-not-a-secret");
-    expect(nonScan.posts).toHaveBeenCalledExactlyOnceWith(selected, env);
-    expect(nonScan.health).toHaveBeenCalledExactlyOnceWith(selected, env);
-    expect(nonScan.notifications.mock.invocationCallOrder[0]).toBeLessThan(nonScan.posts.mock.invocationCallOrder[0]);
-    expect(nonScan.posts.mock.invocationCallOrder[0]).toBeLessThan(nonScan.health.mock.invocationCallOrder[0]);
-    expect(nonScan.analytics).not.toHaveBeenCalled();
-    expect(nonScan.badges).not.toHaveBeenCalled();
+    // Non-scan services also have unverified physical ownership and routing.
+    for (const mock of Object.values(nonScan)) expect(mock).not.toHaveBeenCalled();
+  });
+
+  it("fresh Worker quarantine returns before even reading a candidate binding", async () => {
+    vi.stubEnv("ABSCISSA_FRESH_SCAN_GENERATION", "1");
+    const env = {
+      get ABSCISSA_SCAN_DATA(): D1Database { throw new Error("current binding must not be selected"); },
+      get ABSCISSA_REGISTRY(): D1Database { throw new Error("registry fallback must not be selected"); },
+    };
+    await runCloudflareWorkerSchedule(scanCron, env);
+    await runCloudflareWorkerSchedule({ ...scanCron, cron: "0 0 * * *" }, env);
+    for (const mock of Object.values(nonScan)) expect(mock).not.toHaveBeenCalled();
+    expect(github).not.toHaveBeenCalled();
   });
 
   it.each([undefined, "0"])("disabled legacy cron still reserves and dispatches one queued scan (%s)", async flag => {
@@ -93,7 +97,7 @@ describe("actual scheduled Worker scan-maintenance handler (offline)", () => {
       ABSCISSA_FRESH_SCAN_GENERATION: flag,
       ABSCISSA_SCAN_DATA: asBinding(current),
       ABSCISSA_PREVIOUS_SCAN_DATA: asBinding(previous),
-      GITHUB_ACTIONS_TOKEN: "fixture-only", MULTI_SCAN_ENABLED: "false",
+      GITHUB_ACTIONS_TOKEN: "fixture-only", MULTI_SCAN_ENABLED: "false", MONITORING_ENCRYPTION_KEY: "fixture-not-a-secret",
     };
     await runCloudflareWorkerSchedule(scanCron, env);
     expect(github).toHaveBeenCalledTimes(1);
@@ -103,9 +107,13 @@ describe("actual scheduled Worker scan-maintenance handler (offline)", () => {
     });
     expect(snapshot(current).jobs[0]).toMatchObject({ status: "queued", lifecycle_stage: "dispatched", dispatch_count: 1 });
     expect(snapshot(previous)).toEqual(previousBefore);
-    expect(nonScan.notifications).toHaveBeenCalledTimes(1);
-    expect(nonScan.posts).toHaveBeenCalledTimes(1);
-    expect(nonScan.health).toHaveBeenCalledTimes(1);
+    expect(nonScan.notifications).toHaveBeenCalledExactlyOnceWith(current.binding, undefined, undefined, "fixture-not-a-secret");
+    expect(nonScan.posts).toHaveBeenCalledExactlyOnceWith(current.binding, env);
+    expect(nonScan.health).toHaveBeenCalledExactlyOnceWith(current.binding, env);
+    expect(nonScan.notifications.mock.invocationCallOrder[0]).toBeLessThan(nonScan.posts.mock.invocationCallOrder[0]);
+    expect(nonScan.posts.mock.invocationCallOrder[0]).toBeLessThan(nonScan.health.mock.invocationCallOrder[0]);
+    expect(nonScan.analytics).not.toHaveBeenCalled();
+    expect(nonScan.badges).not.toHaveBeenCalled();
   });
 
   it("direct cron, batch admission, recovery and dispatch entrypoints also fail closed", async () => {
@@ -137,17 +145,35 @@ describe("actual scheduled Worker scan-maintenance handler (offline)", () => {
     expect(github).toHaveBeenCalledTimes(1);
   });
 
-  it.each([undefined, "1"])("non-scan scheduled maintenance remains separate (%s)", async flag => {
+  it.each([undefined, "0"])("legacy non-scan daily maintenance stays unchanged (%s)", async flag => {
     const current = fixture(), previous = fixture();
     const before = [current, previous].map(snapshot);
     const env = { ABSCISSA_SCAN_DATA: asBinding(current), ABSCISSA_PREVIOUS_SCAN_DATA: asBinding(previous), ABSCISSA_FRESH_SCAN_GENERATION: flag, MONITORING_ENCRYPTION_KEY: "fixture-key" };
     await runCloudflareWorkerSchedule({ scheduledTime: now.getTime(), cron: "0 0 * * *" }, env);
     expect(nonScan.analytics).toHaveBeenCalledExactlyOnceWith(current.binding);
     expect(nonScan.badges).toHaveBeenCalledExactlyOnceWith(current.binding, undefined, "fixture-key");
+    expect(nonScan.analytics.mock.invocationCallOrder[0]).toBeLessThan(nonScan.badges.mock.invocationCallOrder[0]);
     expect(nonScan.notifications).not.toHaveBeenCalled();
     expect(nonScan.posts).not.toHaveBeenCalled();
     expect(nonScan.health).not.toHaveBeenCalled();
     expect(github).not.toHaveBeenCalled();
     expect([current, previous].map(snapshot)).toEqual(before);
+  });
+
+  it.each([true, false])("fresh daily cron never selects or modifies a binding (%s)", async currentExists => {
+    const current = fixture(), previous = fixture(), legacy = fixture(), registry = fixture();
+    const fixtures = [current, previous, legacy, registry];
+    const before = fixtures.map(snapshot);
+    const access = fixtures.map(f => ({ prepare: vi.spyOn(f.binding, "prepare"), batch: vi.spyOn(f.binding, "batch") }));
+    const env = {
+      ABSCISSA_FRESH_SCAN_GENERATION: "1", ABSCISSA_SCAN_DATA: currentExists ? asBinding(current) : undefined,
+      ABSCISSA_PREVIOUS_SCAN_DATA: asBinding(previous), ABSCISSA_LEGACY_SCAN_DATA: asBinding(legacy),
+      ABSCISSA_REGISTRY: asBinding(registry), MONITORING_ENCRYPTION_KEY: "fixture-key",
+    };
+    await runCloudflareWorkerSchedule({ scheduledTime: now.getTime(), cron: "0 0 * * *" }, env);
+    for (const mock of Object.values(nonScan)) expect(mock).not.toHaveBeenCalled();
+    for (const spy of access) { expect(spy.prepare).not.toHaveBeenCalled(); expect(spy.batch).not.toHaveBeenCalled(); }
+    expect(github).not.toHaveBeenCalled();
+    expect(fixtures.map(snapshot)).toEqual(before);
   });
 });
