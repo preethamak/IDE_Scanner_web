@@ -1,3 +1,4 @@
+import { freshScanDispatchBlocked } from "../freshScanDispatchGuard";
 import { randomUUID } from "node:crypto";
 import type { PrivateDatabase } from "@/lib/cloudflarePrivate";
 import { dispatchAttempt } from "./dispatch";
@@ -52,6 +53,7 @@ export async function reserveNextBatchAttempt(db: PrivateDatabase, now = new Dat
 }
 
 export async function startBatchAdmission(db: PrivateDatabase, env: Record<string, unknown>, now = new Date()): Promise<Attempt[]> {
+  if (freshScanDispatchBlocked(env)) return [];
   const started: Attempt[] = [];
   for (let count=0; count<2; count++) {
     const attempt=await reserveNextBatchAttempt(db,now);

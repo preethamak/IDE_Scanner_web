@@ -1,3 +1,4 @@
+import { freshScanDispatchBlocked } from "../freshScanDispatchGuard";
 import type { PrivateDatabase } from "../cloudflarePrivate";
 import { reconcileBatchJob } from "./callbacks";
 import { startBatchAdmission } from "./coordinator";
@@ -78,6 +79,7 @@ async function recoverReservation(db: PrivateDatabase, env: Environment, row: Re
 }
 
 export async function recoverBatchScans(db: PrivateDatabase, env: Environment, now = new Date()) {
+  if (freshScanDispatchBlocked(env)) return;
   const { results } = await db.prepare(`
     SELECT s.attempt_id,s.lease_token,s.lease_expires_at,a.next_dispatch_at,
       j.id AS job_id,j.status,j.github_run_id,j.updated_at,j.last_event_at,r.scan_id

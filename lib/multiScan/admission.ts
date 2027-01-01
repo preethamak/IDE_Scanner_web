@@ -6,6 +6,7 @@ import { startBatchAdmission as admit } from "./coordinator";
 // Only Next requests resolve OpenNext's context. Cron supplies its own bindings.
 export function startBatchAdmission(db: PrivateDatabase, now = new Date()) {
   return admit(db, {
+    ABSCISSA_FRESH_SCAN_GENERATION: runtimeEnv("ABSCISSA_FRESH_SCAN_GENERATION"),
     GITHUB_ACTIONS_TOKEN: runtimeEnv("GITHUB_ACTIONS_TOKEN"),
     GITHUB_REPO_OWNER: runtimeEnv("GITHUB_REPO_OWNER"),
     GITHUB_SCANNER_REPO: runtimeEnv("GITHUB_SCANNER_REPO"),

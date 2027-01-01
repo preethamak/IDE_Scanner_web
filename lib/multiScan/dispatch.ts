@@ -1,3 +1,4 @@
+import { freshScanDispatchBlocked } from "../freshScanDispatchGuard";
 import type { PrivateDatabase } from "../cloudflarePrivate";
 import { dispatchGithubDeepScan } from "../cloudflareGithubDispatch";
 
@@ -26,6 +27,8 @@ export async function dispatchAttempt(
   attemptId: string,
   now = new Date(),
 ): Promise<void> {
+  // Batch dispatch is not part of the fresh-generation scanner protocol.
+  if (freshScanDispatchBlocked(env)) return;
   const timestamp = now.toISOString();
   // Persist a recovery deadline before the network call. If the Worker exits
   // here, the same queued job becomes eligible again after the deadline.
