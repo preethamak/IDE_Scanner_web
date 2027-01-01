@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 
 const SNAPSHOT = "public/registry-snapshot.json";
 const REFS = ["refs/heads/main", "refs/heads/staging"];
@@ -111,7 +112,7 @@ export function preflightSnapshot({ cwd = process.cwd(), expected, prepare = fal
   if (!/^refs\/heads\/snapshot-sync\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(branch) ||
       git("rev-parse", "HEAD").trim() !== heads.staging ||
       git("status", "--porcelain=v1", "--untracked-files=all") !== "" ||
-      git("ls-files", "-v", "--", SNAPSHOT) !== "H " + SNAPSHOT + "\n") {
+      git("ls-files", "-v", "-z").split("\0").filter(Boolean).some(row => !row.startsWith("H "))) {
     throw new Error("Use a clean snapshot-sync/<name> branch created at the exact origin staging SHA.");
   }
   // A refresh that happened during the local safety checks must also block.
@@ -141,7 +142,9 @@ function parseArgs(args) {
   return options;
 }
 
-if (import.meta.main) {
+// Use a standard URL entry check rather than import.meta.main, which was
+// introduced late in Node 22. The repo pins the Node 22 release line.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const result = preflightSnapshot(parseArgs(process.argv.slice(2)));
     console.log(JSON.stringify(result, null, 2));

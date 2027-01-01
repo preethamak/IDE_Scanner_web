@@ -8,8 +8,8 @@ still requires current main and the latest successful exact staging deployment.
 
 ## Inspect before preparing a promotion
 
-In a full checkout of the correct repository (verify `origin`), run from the
-repository root:
+Use the project-pinned Node 22 release line. In a full checkout of the correct
+repository (verify `origin`), run from the repository root:
 
 ```sh
 node scripts/preflight-snapshot-sync.mjs
@@ -50,7 +50,8 @@ git diff --cached --name-only
 ```
 
 The helper requires the clean isolated branch to have the exact expected staging
-HEAD, checks for moved origin tips again, stages only the pinned main snapshot,
+HEAD, rejects hidden assume-unchanged or skip-worktree index flags anywhere,
+checks for moved origin tips again, stages only the pinned main snapshot,
 verifies its exact Git blob and the single changed path, then re-reads the origin
 tips. It never commits, pushes, creates a PR, dispatches a workflow, or changes
 either branch remotely. A successful preparation is only a local draft. Review

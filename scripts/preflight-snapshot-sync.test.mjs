@@ -210,6 +210,12 @@ test("refuses direct branches, dirty branches, and hidden mirror status", () => 
   f.git(f.operator, "restore", "--", "app.js");
   f.git(f.operator, "update-index", "--assume-unchanged", SNAPSHOT);
   assert.throws(() => f.inspect(options), /clean snapshot-sync/);
+  f.git(f.operator, "update-index", "--no-assume-unchanged", SNAPSHOT);
+  f.git(f.operator, "update-index", "--assume-unchanged", "app.js");
+  assert.throws(() => f.inspect(options), /clean snapshot-sync/);
+  f.git(f.operator, "update-index", "--no-assume-unchanged", "app.js");
+  f.git(f.operator, "update-index", "--skip-worktree", "app.js");
+  assert.throws(() => f.inspect(options), /clean snapshot-sync/);
   assert.equal(readFileSync(join(f.operator, SNAPSHOT), "utf8"), '{"revision":"initial"}\n');
 }));
 
