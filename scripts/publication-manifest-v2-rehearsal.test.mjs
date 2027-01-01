@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { validatePublicationManifest, MAX_PUBLICATION_REPORTS } from "./publication-manifest.mjs";
-import { observeLatestArtifact } from "./incremental-publication-observation.mjs";
+import { canonicalEvidenceDigest, observeLatestArtifact } from "./incremental-publication-observation.mjs";
 import {
   validatePublicationManifestV2, MAX_MANIFEST_V2_VARIANTS, DISTINCT_CANONICAL_ID_TARGET,
 } from "./publication-manifest-v2-rehearsal.mjs";
@@ -18,7 +18,8 @@ function entry(index, overrides = {}) {
   const artifact_hash = overrides.artifact_hash || sha(JSON.stringify(identity));
   const scan_id = "scan-" + index, acquisition_evidence_id = "evidence-" + index;
   const report_payload_sha256 = sha("report-" + index);
-  const registry_integrity_sha256 = sha("integrity-" + index);
+  const signature = { metadata_matches_artifact: true, package_integrity: { actual: artifact_hash, expected: artifact_hash, matched: true } };
+  const registry_integrity_sha256 = canonicalEvidenceDigest(signature);
   const exact = {
     registry: identity.registry, extension_id: identity.extension_id,
     version: identity.version, target_platform: identity.target_platform,
@@ -33,7 +34,7 @@ function entry(index, overrides = {}) {
     report: {
       scan_id, extension_id: exact.extension_id, version: exact.version,
       artifact_sha256: artifact_hash, report_payload_sha256, registry_integrity_sha256,
-      artifact_identity: { ...exact, sha256: artifact_hash, original_registry_artifact: true },
+      artifact_identity: { ...exact, sha256: artifact_hash, original_registry_artifact: true, signature },
       analysis_status: "complete", coverage_percent: 100, decision: "review", canonical_validation_passed: true,
     },
   };
@@ -249,6 +250,16 @@ describe("offline v2 publication identity", () => {
     expect(() => validate(input)).toThrow("Acquisition identity mismatch");
   });
 
+  it("rejects coordinated digest projections for a malformed native signature missing observed package hash", () => {
+    const input = scenario();
+    const report = input.evidence.reports[0];
+    delete report.artifact_identity.signature.package_integrity.actual;
+    const digest = canonicalEvidenceDigest(report.artifact_identity.signature);
+    report.registry_integrity_sha256 = digest;
+    input.evidence.acquisitions[0].registry_integrity_sha256 = digest;
+    expect(() => validate(input)).toThrow("Canonical report identity mismatch");
+  });
+
   it.each([
     ["unreferenced scan identity", r => { r.scan_id = "other-scan"; }],
     ["other outer extension", r => { r.extension_id = "other.extension"; }],
@@ -269,6 +280,9 @@ describe("offline v2 publication identity", () => {
     ["explicit nonoriginal registry artifact", r => { r.artifact_identity.original_registry_artifact = false; }],
     ["contradictory native verification", r => { r.artifact_identity.verified = false; }],
     ["contradictory registry integrity", r => { r.artifact_identity.registry_integrity_mismatch = true; }],
+    ["missing native signature", r => { delete r.artifact_identity.signature; }],
+    ["empty native signature", r => { r.artifact_identity.signature = {}; }],
+    ["changed extra native signature metadata", r => { r.artifact_identity.signature.unexpected_metadata = "changed"; }],
     ["malformed explicit signature", r => { r.artifact_identity.signature = null; }],
     ["signature metadata mismatch", r => { r.artifact_identity.signature = { metadata_matches_artifact: false }; }],
     ["signature expected hash conflict", r => { r.artifact_identity.signature = { package_integrity: { expected: sha("other") } }; }],
