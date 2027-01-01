@@ -23,6 +23,8 @@ CREATE INDEX app_fresh_scan_job_identity_slot ON app_fresh_scan_job_identity(reg
 -- an exact, active canonical job in the same transaction.
 CREATE TRIGGER app_fresh_scan_identity_insert BEFORE INSERT ON app_fresh_scan_job_identity
 BEGIN
+  SELECT CASE WHEN EXISTS (SELECT 1 FROM app_fresh_scan_job_identity WHERE job_id=NEW.job_id)
+    THEN RAISE(ABORT,'immutable fresh provider identity') END;
   SELECT CASE WHEN NOT EXISTS (
     SELECT 1 FROM app_scan_jobs j WHERE j.id=NEW.job_id AND lower(j.extension_id)=NEW.extension_id
       AND j.version=NEW.version AND j.target_platform=NEW.target_platform
@@ -38,6 +40,18 @@ END;
 
 CREATE TRIGGER app_fresh_scan_identity_immutable BEFORE UPDATE ON app_fresh_scan_job_identity
 BEGIN SELECT RAISE(ABORT,'immutable fresh provider identity'); END;
+
+-- Direct sidecar deletion while its parent exists would permit a hidden rebind.
+-- A parent delete invokes the FK cascade only after parent removal. This does
+-- not authorize deleting any real job or define a retention policy.
+CREATE TRIGGER app_fresh_scan_identity_delete BEFORE DELETE ON app_fresh_scan_job_identity
+WHEN EXISTS (SELECT 1 FROM app_scan_jobs WHERE id=OLD.job_id)
+BEGIN SELECT RAISE(ABORT,'immutable fresh provider identity'); END;
+
+-- A conflicting parent replacement can otherwise silently cascade the sidecar.
+CREATE TRIGGER app_fresh_scan_parent_replace BEFORE INSERT ON app_scan_jobs
+WHEN EXISTS (SELECT 1 FROM app_fresh_scan_job_identity WHERE job_id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'fresh provider job rebind forbidden'); END;
 
 -- Prevent parent job rebind and terminal->active resurrection while a different
 -- job occupies the exact provider-qualified slot.
