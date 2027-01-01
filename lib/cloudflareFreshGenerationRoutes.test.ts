@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const harness = vi.hoisted(() => ({
   context: vi.fn(),
+  catalog: vi.fn(),
+  product: vi.fn(),
   supabase: vi.fn(() => { throw new Error("Compatibility provider must not be accessed"); }),
   dispatch: vi.fn(() => { throw new Error("Existing scanner workflow must not be dispatched"); }),
 }));
@@ -16,10 +18,10 @@ vi.mock("@/lib/supabaseServer", () => ({ serverDb: harness.supabase }));
 vi.mock("@/lib/supabaseRuntime", () => ({ runtimeSupabase: harness.supabase, runtimeServiceDb: harness.supabase }));
 vi.mock("@/lib/cloudflareGithubDispatch", () => ({ dispatchGithubDeepScan: harness.dispatch }));
 vi.mock("@/lib/cloudflareRegistry", () => ({
-  getCloudflareRegistryProduct: vi.fn(async (id: string) => ({ extension: { id } })),
+  getCloudflareRegistryProduct: harness.product,
   getCloudflareRegistryCatalogExtension: vi.fn(async () => null),
   getCloudflareRegistryExtensionMetadata: vi.fn(async () => ({ source: "legacy", metadata: null })),
-  getCloudflareRegistrySection: vi.fn(async () => null),
+  getCloudflareRegistrySection: harness.catalog,
 }));
 vi.mock("@/lib/publicRegistrySnapshot", () => ({
   getPublicRegistrySnapshot: vi.fn(async () => null), getPublicRegistryProduct: vi.fn(async () => null),
@@ -225,6 +227,9 @@ beforeEach(() => {
   };
   harness.context.mockReset().mockImplementation(() => ({ env }));
   harness.supabase.mockClear(); harness.dispatch.mockClear();
+  harness.product.mockReset().mockImplementation(async (id: string) => id === extension ? { extension: { id } } : null);
+  const fixtureIds = [extension, "fixture.extra", ...["publisher", "partial", "race"].flatMap(prefix => Array.from({ length: 10 }, (_, i) => "fixture." + prefix + "-" + i))];
+  harness.catalog.mockReset().mockImplementation(async (section: string) => section === "catalog" ? { catalog: fixtureIds.map(id => ({ id })) } : null);
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("No remote requests in offline generation rehearsal"); }));
 });
 afterEach(() => {
@@ -300,6 +305,8 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect(snapshot(current)).toEqual(initial);
 
     const queued = await enqueue(jobRequest(admission));
+    expect(harness.catalog).toHaveBeenCalledTimes(1);
+    expect(harness.product).not.toHaveBeenCalled();
     expect(queued.status).toBe(200);
     const result = await queued.json();
     expect(result.scan_generation).toBe(generation);
@@ -363,6 +370,16 @@ describe("fresh scan generation through actual authenticated route entry points 
     expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }))).status).toBe(204);
     expect(previousHandle.batch).not.toHaveBeenCalled();
     expect(legacyHandle.batch).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on absent or ambiguous catalog identity without hydrating a report", async () => {
+    const pristine = snapshot(current);
+    harness.catalog.mockResolvedValueOnce(null);
+    expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }))).status).toBe(503);
+    harness.catalog.mockResolvedValueOnce({ catalog: [{ id: extension }, { id: extension.toUpperCase() }] });
+    expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }))).status).toBe(503);
+    expect(snapshot(current)).toEqual(pristine);
+    expect(harness.product).not.toHaveBeenCalled();
   });
 
   it("rolls back all jobs and their creation events on a sixth-insert failure", async () => {
