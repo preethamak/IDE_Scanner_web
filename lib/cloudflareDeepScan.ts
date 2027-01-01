@@ -36,6 +36,7 @@ export type CloudflareCanonicalJobInput = {
   scan_purpose: "benchmark" | "public_intelligence";
   scanner_build: string;
   target_platform: string;
+  registry?: "vs-marketplace" | "openvsx";
 };
 
 export function cloudflarePrivateAvailable(): boolean {
@@ -87,7 +88,9 @@ const missingBatchAttempts = /no such table: (?:main\.)?app_scan_batch_attempts\
 async function enqueueFreshCanonicalJobs(db: PrivateDatabase, jobs: readonly CloudflareCanonicalJobInput[]): Promise<Row[]> {
   const seen = new Set<string>();
   const plan: Array<{ requested: CloudflareCanonicalJobInput; extensionId: string; existing: Row | null; id: string }> = [];
-  const activePredicate = `extension_id=? COLLATE NOCASE AND version=? AND profile='deep' AND ${canonicalWork} AND status IN ('queued','running')`;
+  const activePredicate = `id IN (SELECT job_id FROM app_fresh_scan_job_identity WHERE registry=? AND extension_id=? AND version=? AND target_platform=?) AND profile='deep' AND ${canonicalWork} AND status IN ('queued','running')`;
+  // An active provider-less row is ambiguous, not a provider to infer or rebind.
+  const orphanPredicate = `extension_id=? COLLATE NOCASE AND version=? AND profile='deep' AND ${canonicalWork} AND status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM app_fresh_scan_job_identity i WHERE i.job_id=app_scan_jobs.id)`;
   // One compact catalog snapshot per batch, not one hydrated report per ID.
   // Catalog-only discovered extensions can be admitted without an old report.
   // This checks identity only; it does not prove version/provider bytes.
@@ -106,11 +109,18 @@ async function enqueueFreshCanonicalJobs(db: PrivateDatabase, jobs: readonly Clo
     const extensionId = indexed.get(requested.extension_id.toLowerCase());
     if (!extensionId || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$/.test(extensionId))
       throw new Error("Fresh canonical identity unavailable or ambiguous.");
-    const key = JSON.stringify([extensionId.toLowerCase(), requested.version]);
+    if ((requested.registry !== "vs-marketplace" && requested.registry !== "openvsx") ||
+        !/^[a-z0-9][a-z0-9-]{0,31}$/.test(requested.target_platform) ||
+        (requested.registry === "openvsx" && requested.target_platform !== "universal"))
+      throw new Error("Fresh provider identity unavailable.");
+    const slot = [requested.registry, extensionId.toLowerCase(), requested.version, requested.target_platform];
+    const key = JSON.stringify(slot);
     if (seen.has(key)) throw new Error("Fresh canonical input contains duplicate identity.");
     seen.add(key);
     const active = (await db.prepare("SELECT * FROM app_scan_jobs WHERE " + activePredicate)
-      .bind(extensionId, requested.version).all<Row>()).results;
+      .bind(...slot).all<Row>()).results;
+    if (await db.prepare("SELECT id FROM app_scan_jobs WHERE " + orphanPredicate + " LIMIT 1")
+      .bind(extensionId, requested.version).first<Row>()) throw new Error("Fresh provider-less active identity ambiguous.");
     if (active.length > 1) throw new Error("Fresh canonical active identity ambiguous.");
     const existing = active[0] ?? null;
     // No rebinding a queued job under an unverified scanner/provider contract.
@@ -124,28 +134,32 @@ async function enqueueFreshCanonicalJobs(db: PrivateDatabase, jobs: readonly Clo
   const now = nowIso();
   const queued: Row[] = [];
   for (const { requested, extensionId, existing, id } of plan) {
-    const { version, scan_purpose, scanner_build, target_platform } = requested;
+    const { version, scan_purpose, scanner_build, target_platform, registry } = requested;
+    const slot = [registry, extensionId.toLowerCase(), version, target_platform];
     if (existing) {
       // No-op if the previously observed row remains the only exact active
       // identity. If the read raced, an attempted NULL id violates the schema's
       // PRIMARY KEY NOT NULL, rolling back every statement in the D1 batch.
       statements.push(db.prepare(`INSERT INTO app_scan_jobs(id,extension_id,version,created_at,updated_at)
         SELECT NULL,?,?,?,? WHERE (SELECT COUNT(*) FROM app_scan_jobs WHERE ${activePredicate})<>1
+        OR EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${orphanPredicate})
         OR NOT EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${activePredicate} AND id=? AND extension_id=? COLLATE BINARY
           AND expected_scanner_build=? AND COALESCE(target_platform,'')=? AND scan_purpose=? AND status=?)`)
-        .bind(extensionId,version,now,now,extensionId,version,extensionId,version,id,extensionId,scanner_build,target_platform,scan_purpose,existing.status));
-      queued.push({ ...existing, deduplicated: true });
+        .bind(extensionId,version,now,now,...slot,extensionId,version,...slot,id,extensionId,scanner_build,target_platform,scan_purpose,existing.status));
+      queued.push({ ...existing, registry, deduplicated: true });
       continue;
     }
     // The same NOT NULL guard aborts if another admission committed an
     // active identity after our read. No partial cohort or second job is
     // accepted. A completed identity is not a persistent idempotency key.
     statements.push(db.prepare(`INSERT INTO app_scan_jobs(id,extension_id,version,profile,status,lifecycle_stage,requester_hash,scan_purpose,expected_scanner_build,target_platform,created_at,updated_at,last_event_at)
-      VALUES(CASE WHEN EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${activePredicate}) THEN NULL ELSE ? END,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .bind(extensionId,version,id,extensionId,version,"deep","queued","queued",`canonical-${scan_purpose}`,scan_purpose,scanner_build,target_platform,now,now,now));
+      VALUES(CASE WHEN EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${activePredicate}) OR EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${orphanPredicate}) THEN NULL ELSE ? END,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(...slot,extensionId,version,id,extensionId,version,"deep","queued","queued",`canonical-${scan_purpose}`,scan_purpose,scanner_build,target_platform,now,now,now));
+    statements.push(db.prepare("INSERT INTO app_fresh_scan_job_identity(job_id,registry,extension_id,version,target_platform,scanner_build,scan_purpose) VALUES(?,?,?,?,?,?,?)")
+      .bind(id,registry,extensionId.toLowerCase(),version,target_platform,scanner_build,scan_purpose));
     statements.push(db.prepare("INSERT INTO app_scan_job_events(job_id,stage,event_type,detail_json,created_at) VALUES(?,?,?,?,?)")
-      .bind(id,"queued","canonical_created",JSON.stringify({ extension_id: extensionId,version,scan_purpose,scanner_build }),now));
-    queued.push({ id, extension_id: extensionId,version,scan_purpose,status:"queued",deduplicated:false });
+      .bind(id,"queued","canonical_created",JSON.stringify({ extension_id: extensionId,version,registry,target_platform,scan_purpose,scanner_build }),now));
+    queued.push({ id, extension_id: extensionId,version,registry,target_platform,scan_purpose,status:"queued",deduplicated:false });
   }
   const writes = await db.batch(statements);
   if (writes.length !== statements.length || writes.some(write => write.success !== true))
@@ -356,13 +370,13 @@ export async function claimCloudflareJob(input: { runnerId: string; jobId: strin
   const scannerBuild = input.githubSha.trim().toLowerCase();
   const fresh = freshScanGenerationRequested();
   if (fresh && !parseScanAttempt({ attempt_count: 1, runner_id: input.runnerId, github_run_id: input.githubRunId, scanner_build: input.githubSha })) throw new FreshScanAttemptMismatchError();
-  const attemptGuard = fresh ? " AND typeof(attempt_count)=\'integer\' AND attempt_count>=0 AND attempt_count<9007199254740991" : "";
+  const attemptGuard = fresh ? " AND typeof(attempt_count)=\'integer\' AND attempt_count>=0 AND attempt_count<9007199254740991 AND id IN (SELECT id FROM app_fresh_provider_claim_candidates)" : "";
   const now = nowIso();
   // Claim and select in one write statement. The previous SELECT-then-UPDATE
   // sequence made every worker read the queue twice and allowed concurrent
   // workers to race over the same oldest row. UPDATE ... RETURNING is both
   // atomic and materially cheaper under D1's row-read limits.
-  const claimedJobColumns = "id,extension_id,version,target_platform,scan_purpose,expected_scanner_build" + (freshScanGenerationRequested() ? ",attempt_count,runner_id,github_run_id" : "");
+  const claimedJobColumns = "id,extension_id,version,target_platform,scan_purpose,expected_scanner_build" + (freshScanGenerationRequested() ? ",attempt_count,runner_id,github_run_id,(SELECT registry FROM app_fresh_scan_job_identity WHERE job_id=app_scan_jobs.id) AS registry" : "");
   const statement = input.jobId
     ? `UPDATE app_scan_jobs
        SET status='running',lifecycle_stage='running',runner_id=?,github_run_id=?,attempt_count=attempt_count+1,started_at=COALESCE(started_at,?),updated_at=?,last_event_at=?
