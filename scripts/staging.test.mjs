@@ -135,7 +135,7 @@ describe("testui deployment", () => {
     expect(() => requireStaging(api)).toThrow(`latest run ${runId}; head ${oldSha}; staging branch yes; completed no; successful no. Inspect the latest staging workflow for the exact staging revision`);
   });
   it("fails closed on malformed commit evidence without logging raw strings or throwing a shape TypeError", () => {
-    const raw = "\\n::error::private-token-fixture";
+    const raw = String.fromCharCode(10) + "::error::private-token-fixture";
     for (const invalid of [null, {}, { sha: raw }, { sha: stageSha, commit: { tree: { sha: raw } } }]) {
       const api = gateFixture({ "commits/staging": invalid });
       let message = "";
@@ -150,7 +150,7 @@ describe("testui deployment", () => {
     expect(invalidMain).not.toHaveBeenCalledWith(latestEndpoint);
   });
   it("does not interpolate untrusted run IDs, branch names, statuses or API error bodies", () => {
-    const raw = "\\n::error::private-token-fixture";
+    const raw = String.fromCharCode(10) + "::error::private-token-fixture";
     const api = gateFixture({ [latestEndpoint]: { workflow_runs: [{ id: raw, head_sha: raw, head_branch: raw, status: raw, conclusion: raw }] } });
     let message = "";
     try { requireStaging(api); } catch (error) { message = error.message; }
