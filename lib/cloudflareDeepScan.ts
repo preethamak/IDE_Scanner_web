@@ -395,6 +395,7 @@ export async function saveCloudflareScanResult(jobId: string, bundle: Bundle, pr
   const detail = singleExtension(bundle.extensions);
   if (!detail) throw new Error("Scanner bundle must contain exactly one extension detail.");
   const metadata = jsonObject(bundle.metadata);
+  if (fence && metadata.scanner_build !== fence.attempt.scanner_build) throw new Error("Scanner result does not match the claimed scanner build.");
   const scanPurpose = String(job.scan_purpose || "");
   if (["public_intelligence", "benchmark"].includes(scanPurpose)) {
     const expectedBuild = String(job.expected_scanner_build || "").trim().toLowerCase();
