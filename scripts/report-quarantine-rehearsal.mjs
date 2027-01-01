@@ -62,6 +62,9 @@ export function deriveQuarantineProjection({ receipt, callbackBytes, contentEnco
         !same(parseScanAttempt(payload.scan_attempt),b.attempt)) return fail("callback-binding-mismatch");
     const bundle=payload.bundle;
     if (!object(bundle) || !object(bundle.metadata)) return fail("callback-payload-invalid");
+    // Writer and compactor preserve object-form map keys. Reject keys that
+    // could independently select a different extension downstream.
+    if (object(bundle.extensions) && !exact(bundle.extensions,[wanted.extension_id])) return fail("report-identity-mismatch");
     const entries=Array.isArray(bundle.extensions) ? bundle.extensions
       : object(bundle.extensions) ? Object.values(bundle.extensions) : [];
     if (entries.length!==1 || !object(entries[0])) return fail("report-identity-mismatch");
@@ -71,7 +74,9 @@ export function deriveQuarantineProjection({ receipt, callbackBytes, contentEnco
         (Object.hasOwn(detail,"extension_id") && detail.extension_id!==wanted.extension_id) ||
         (Object.hasOwn(detail,"version") && detail.version!==wanted.version) ||
         (Object.hasOwn(detail,"artifact_sha256") && detail.artifact_sha256!==b.artifact_sha256) ||
-        (Object.hasOwn(detail,"source") && detail.source!==wanted.registry)) return fail("report-identity-mismatch");
+        (Object.hasOwn(detail,"source") && detail.source!==wanted.registry) ||
+        (Object.hasOwn(detail,"registry") && detail.registry!==wanted.registry) ||
+        (Object.hasOwn(detail,"target_platform") && detail.target_platform!==wanted.target_platform)) return fail("report-identity-mismatch");
     const canonical=publicCanonicalError(true,String(bundle.metadata.schema_version||"").trim(),detail,bundle.metadata,
       b.attempt.scanner_build,wanted.extension_id,wanted.version);
     if (canonical || detail.analysis_status!=="complete" || !["allow","review","block"].includes(detail.decision))
