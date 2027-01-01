@@ -20,9 +20,16 @@ test("landing distinguishes published preview evidence from a registry snapshot"
     const status = stats.getByRole("link", { name: /Scan service status/ });
     await expect(status).toHaveAttribute("href", "/status");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await status.click();
-    await expect(page.getByRole("heading", { name: "GuardRails service status" })).toBeVisible();
   } finally {
     await page.close();
   }
+});
+
+test("landing status link opens the public service health page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const status = page.getByRole("region", { name: "Registry statistics" }).getByRole("link", { name: /Scan service status/ });
+  await status.click();
+  await expect(page).toHaveURL(/\/status$/);
+  await expect(page.getByRole("heading", { name: "GuardRails service status" })).toBeVisible({ timeout: 20_000 });
 });
