@@ -4,7 +4,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const LATEST_STAGING_RUN = "actions/workflows/staging.yml/runs?branch=staging&per_page=1";
 
 function verifiedSha(value) {
-  return typeof value === "string" && SHA.test(value) ? value : null;
+  return typeof value === "string" && value.length === 40 && SHA.test(value) ? value : null;
 }
 
 function commitEvidence(payload) {
