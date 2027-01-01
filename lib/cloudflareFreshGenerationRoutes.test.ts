@@ -394,7 +394,14 @@ describe("fresh scan generation through actual authenticated route entry points 
     current.prepare("INSERT INTO app_scan_jobs(id,extension_id,version,scan_purpose,status,expected_scanner_build,target_platform,created_at,updated_at) VALUES(?,?,?,'public_intelligence','queued',?,?,?,?)")
       .run(orphan,"fixture.extra","1.0.0",build,"universal",ts,ts);
     expect((await claim(jobRequest({ ...claimInput(orphan), scan_generation: generation }))).status).toBe(204);
+    const automatic = await claim(jobRequest({ ...claimInput(), scan_generation: generation }));
+    expect(automatic.status).toBe(200);
+    const selected = await automatic.json();
+    const autoIndex = rows.findIndex((row: { id: string }) => row.id === selected.id);
+    expect(autoIndex).toBeGreaterThanOrEqual(0);
+    expect(selected).toMatchObject({ registry: jobs[autoIndex].registry, target_platform: jobs[autoIndex].target_platform });
     for (let i = 0; i < jobs.length; i++) {
+      if (i === autoIndex) continue;
       const claimed = await claim(jobRequest({ ...claimInput(rows[i].id), scan_generation: generation }));
       expect(claimed.status).toBe(200);
       expect(await claimed.json()).toMatchObject({ id: rows[i].id, registry: jobs[i].registry, target_platform: jobs[i].target_platform, extension_id: extension });
