@@ -12,6 +12,9 @@ bounded gzip, strict UTF-8/duplicate-key/depth checks). Its actual generation,
 job, complete attempt and requested provider tuple must agree with the
 receipt. Exactly one native artifact identity must match the requested
 registry, ID, version, platform and independently signed artifact digest.
+If present, outer registry/platform declarations must match; object-form report
+keys must be the canonical provider extension ID because compaction preserves
+them exactly.
 The existing `publicCanonicalError` gate is invoked using the exact job's
 build/identity and server-owned purpose; only complete allow/review/block
 reports enter this synthetic quarantine. This is intentionally stricter than
