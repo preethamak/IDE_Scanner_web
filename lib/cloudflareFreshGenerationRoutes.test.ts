@@ -383,6 +383,7 @@ describe("fresh scan generation through actual authenticated route entry points 
   });
 
 
+  for (const workerFailure of [false, true]) {
     it("atomically rejects an obsolete " + (workerFailure ? "failure" : "result") + " after pre-read and before its actual batch", async () => {
       const created = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
       const job = (await created.json()).jobs[0].id;
