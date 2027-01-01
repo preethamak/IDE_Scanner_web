@@ -5,6 +5,15 @@ test("public extension checker remains disabled", async ({ page, request }) => {
   await expect(page.getByRole("link", { name: "Check an extension list" })).toHaveCount(0);
   const response = await request.post("/api/public/extension-list", { data: { text: "example.test@1.0" } });
   expect(response.status()).toBe(404);
+  expect(response.headers()["cache-control"]).toContain("no-store");
+  expect(await response.json()).toEqual({ error: "Public lookup is unavailable." });
+  // Disabled requests must not parse or echo a previously saved input list.
+  const malformed = await request.post("/api/public/extension-list", {
+    data: "not valid JSON: private.example@1.0", headers: { "content-type": "application/json" },
+  });
+  expect(malformed.status()).toBe(404);
+  expect(malformed.headers()["cache-control"]).toContain("no-store");
+  expect(await malformed.json()).toEqual({ error: "Public lookup is unavailable." });
   const checker = await page.goto("/extensions/check");
   expect(checker?.status()).toBe(404);
   await expect(page.getByLabel("Extension versions")).toHaveCount(0);

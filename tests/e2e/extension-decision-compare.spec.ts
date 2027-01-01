@@ -79,4 +79,39 @@ test("public comparison remains unavailable and unlinked", async ({ page, reques
   await expect(page.getByRole("button", { name: "Find published scans" })).toHaveCount(0);
   const response = await request.get("/api/public/extension-compare?id=example.one");
   expect(response.status()).toBe(503);
+  expect(response.headers()["cache-control"]).toContain("no-store");
+  expect(await response.json()).toEqual({ error: "Public comparison is currently unavailable." });
+});
+
+test("old saved comparison links remain closed without requesting or exposing pinned evidence", async ({ page, request }) => {
+  const savedLink = comparisonHref(pins.slice(0, 2));
+  const compareRequests: string[] = [];
+  page.on("request", req => {
+    if (new URL(req.url()).pathname === "/api/public/extension-compare") compareRequests.push(req.url());
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const response = await page.goto(savedLink);
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Compare extensions" })).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("Public comparison is currently unavailable.");
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
+  await expect(page.getByRole("article")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Open exact scan (sign-in required)" })).toHaveCount(0);
+  await expect(page.locator("main")).not.toContainText(pins[0].scanId);
+  await page.reload();
+  await expect(page.getByRole("status")).toHaveText("Public comparison is currently unavailable.");
+  await page.getByRole("link", { name: "Back to registry" }).click();
+  await expect(page).toHaveURL(/\/registry$/);
+  await expect(page.getByRole("link", { name: "Compare extensions" })).toHaveCount(0);
+  expect(compareRequests).toEqual([]);
+
+  // A stale client can still call the historical exact-pin API; it must not
+  // expose a different outcome from the disabled web route.
+  const pin = pins[0];
+  const query = new URLSearchParams({ id: pin.id, version: pin.version, scanId: pin.scanId,
+    sha256: pin.sha256, registry: pin.registry, platform: pin.platform });
+  const api = await request.get(`/api/public/extension-compare?${query}`);
+  expect(api.status()).toBe(503);
+  expect(api.headers()["cache-control"]).toContain("no-store");
+  expect(await api.json()).toEqual({ error: "Public comparison is currently unavailable." });
 });
