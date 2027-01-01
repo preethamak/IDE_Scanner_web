@@ -112,11 +112,21 @@ describe("team watchlist removal", () => {
       const response=await GET(new Request("http://localhost"),{params:Promise.resolve({id:"team-1"})});
       expect(response.status).toBe(200);
       const body=await response.json();
-      expect(body.health).toMatchObject({status:"healthy",last_checked_at:"2026-08-06T12:17:00.000Z",next_check_at:"2026-08-06T18:17:00.000Z",cadence_hours:6});
+      expect(body.health).toMatchObject({status:"healthy",last_checked_at:"2026-08-06T12:15:00.000Z",next_check_at:"2026-08-06T18:15:00.000Z",cadence_hours:6});
       expect(body.items[0].last_event_at).toBe("2026-08-06T12:00:00.000Z");
-      clock.mockReturnValue(Date.parse("2026-08-06T18:17:00.000Z"));
+      clock.mockReturnValue(Date.parse("2026-08-06T18:15:00.000Z"));
       const overdue = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
-      expect(await overdue.json()).toMatchObject({ health: { status: "degraded", last_checked_at: "2026-08-06T12:17:00.000Z", next_check_at: "2026-08-06T18:17:00.000Z", error: expect.stringContaining("overdue") } });
+      expect(await overdue.json()).toMatchObject({ health: { status: "degraded", last_checked_at: "2026-08-06T12:15:00.000Z", next_check_at: "2026-08-06T18:15:00.000Z", error: expect.stringContaining("overdue") } });
+      const latestMarketplace = { registry: "vs-marketplace", status: "complete", completed_at: "2026-08-06T18:00:00.000Z" };
+      const oldOpenVsx = { registry: "openvsx", status: "complete", completed_at: "2026-08-06T11:00:00.000Z" };
+      refreshLimit.mockResolvedValueOnce({ data: [latestMarketplace, oldOpenVsx], error: null });
+      const partial = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
+      expect(await partial.json()).toMatchObject({ health: { status: "degraded", last_checked_at: "2026-08-06T11:00:00.000Z", next_check_at: "2026-08-06T17:00:00.000Z", error: expect.stringContaining("overdue") } });
+      for (const data of [[latestMarketplace], [latestMarketplace, { ...oldOpenVsx, status: "running" }, oldOpenVsx], [latestMarketplace, { ...oldOpenVsx, completed_at: "2026-02-30T11:00:00.000Z" }]]) {
+        refreshLimit.mockResolvedValueOnce({ data, error: null });
+        const missing = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
+        expect(await missing.json()).toMatchObject({ health: { status: "degraded", last_checked_at: null, next_check_at: null, error: expect.stringContaining("missing or incomplete") } });
+      }
       refreshLimit.mockResolvedValueOnce({ data: [], error: new Error("fixture database unavailable") });
       const unavailable = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: "team-1" }) });
       expect(await unavailable.json()).toMatchObject({ health: { status: "unknown", error: "Registry check history is unavailable." } });
@@ -128,6 +138,9 @@ describe("team watchlist removal", () => {
     ["invalid next", "2027-01-01T08:00:00.000Z", "not a date", "degraded"],
     ["future last", "2027-01-01T13:00:00.000Z", "2027-01-01T19:00:00.000Z", "degraded"],
     ["reversed", "2027-01-01T08:00:00.000Z", "2027-01-01T07:00:00.000Z", "degraded"],
+    ["normalized impossible day", "2026-02-30T08:00:00.000Z", "2027-01-01T14:00:00.000Z", "degraded"],
+    ["ambiguous timezone", "2027-01-01T08:00:00", "2027-01-01T14:00:00.000Z", "degraded"],
+    ["extended cadence", "2027-01-01T08:00:00.000Z", "2027-01-02T14:00:00.000Z", "degraded"],
   ])("reports a Cloudflare monitoring deadline honestly (%s)", async (_name, last, next, expected) => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-01T12:00:00.000Z"));
     try {
