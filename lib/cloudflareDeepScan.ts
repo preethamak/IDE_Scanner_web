@@ -18,7 +18,7 @@ import { freshScanGenerationRequested, FreshScanGenerationUnavailableError } fro
 import { attemptBindings, callbackReceipt, FreshScanAttemptMismatchError, FreshScanAttemptStorageError, runningAttemptPredicate, sameScanAttempt, parseScanAttempt, type FreshCallbackFence } from "./scanAttemptFence";
 import { deepScanSupportError, resolveMarketplaceExtension, type MarketplaceRegistry } from "@/lib/marketplace";
 import { DeepScanUnsupportedError } from "@/lib/deepScanSupport";
-import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct } from "@/lib/cloudflareRegistry";
+import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct, getCloudflareRegistrySection } from "@/lib/cloudflareRegistry";
 import { markCloudflareRunnerClaimed, markCloudflareRunnerCompleted, markCloudflareRunnerError, recordCloudflareRunnerHeartbeat } from "@/lib/cloudflareRunnerStatus";
 import { dispatchGithubDeepScan } from "@/lib/cloudflareGithubDispatch";
 import { publicCanonicalError } from "@/lib/publicCanonicalContract";
@@ -80,8 +80,82 @@ export async function getCloudflareGuestJobForRelease(extensionId: string, versi
 const canonicalWork = "requested_by IS NULL AND scan_purpose IN ('benchmark','public_intelligence')";
 const missingBatchAttempts = /no such table: (?:main\.)?app_scan_batch_attempts\b/i;
 
+// Fresh-only admission. Resolve and validate the complete input before writing.
+// The existing schema has no unique active-job identity; exact read guards in
+// the atomic D1 batch abort on concurrent enqueue/terminal turnover. A failed
+// or uncertain batch is NOT a signal to retry: reconcile the isolated writer.
+async function enqueueFreshCanonicalJobs(db: PrivateDatabase, jobs: readonly CloudflareCanonicalJobInput[]): Promise<Row[]> {
+  const seen = new Set<string>();
+  const plan: Array<{ requested: CloudflareCanonicalJobInput; extensionId: string; existing: Row | null; id: string }> = [];
+  const activePredicate = `extension_id=? COLLATE NOCASE AND version=? AND profile='deep' AND ${canonicalWork} AND status IN ('queued','running')`;
+  // One compact catalog snapshot per batch, not one hydrated report per ID.
+  // Catalog-only discovered extensions can be admitted without an old report.
+  // This checks identity only; it does not prove version/provider bytes.
+  const catalog = await getCloudflareRegistrySection<unknown>("catalog");
+  const entries = Array.isArray(catalog) ? catalog :
+    catalog && typeof catalog === "object" && "catalog" in catalog && Array.isArray(catalog.catalog) ? catalog.catalog : null;
+  if (!entries) throw new Error("Fresh canonical catalog unavailable.");
+  const indexed = new Map<string, string | null>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || typeof entry.id !== "string") continue;
+    const key = entry.id.toLowerCase();
+    indexed.set(key, indexed.has(key) ? null : entry.id);
+  }
+  for (const requested of jobs) {
+    // Never issue marketplace or report hydration fallback in fresh admission.
+    const extensionId = indexed.get(requested.extension_id.toLowerCase());
+    if (!extensionId || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$/.test(extensionId))
+      throw new Error("Fresh canonical identity unavailable or ambiguous.");
+    const key = JSON.stringify([extensionId.toLowerCase(), requested.version]);
+    if (seen.has(key)) throw new Error("Fresh canonical input contains duplicate identity.");
+    seen.add(key);
+    const active = (await db.prepare("SELECT * FROM app_scan_jobs WHERE " + activePredicate)
+      .bind(extensionId, requested.version).all<Row>()).results;
+    if (active.length > 1) throw new Error("Fresh canonical active identity ambiguous.");
+    const existing = active[0] ?? null;
+    // No rebinding a queued job under an unverified scanner/provider contract.
+    if (existing && (existing.extension_id !== extensionId || existing.expected_scanner_build !== requested.scanner_build ||
+        String(existing.target_platform || "") !== requested.target_platform || existing.scan_purpose !== requested.scan_purpose))
+      throw new Error("Fresh canonical identity conflict.");
+    plan.push({ requested, extensionId, existing, id: existing ? String(existing.id) : newId() });
+  }
+
+  const statements: unknown[] = [];
+  const now = nowIso();
+  const queued: Row[] = [];
+  for (const { requested, extensionId, existing, id } of plan) {
+    const { version, scan_purpose, scanner_build, target_platform } = requested;
+    if (existing) {
+      // No-op if the previously observed row remains the only exact active
+      // identity. If the read raced, an attempted NULL id violates the schema's
+      // PRIMARY KEY NOT NULL, rolling back every statement in the D1 batch.
+      statements.push(db.prepare(`INSERT INTO app_scan_jobs(id,extension_id,version,created_at,updated_at)
+        SELECT NULL,?,?,?,? WHERE (SELECT COUNT(*) FROM app_scan_jobs WHERE ${activePredicate})<>1
+        OR NOT EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${activePredicate} AND id=? AND extension_id=? COLLATE BINARY
+          AND expected_scanner_build=? AND COALESCE(target_platform,'')=? AND scan_purpose=? AND status=?)`)
+        .bind(extensionId,version,now,now,extensionId,version,extensionId,version,id,extensionId,scanner_build,target_platform,scan_purpose,existing.status));
+      queued.push({ ...existing, deduplicated: true });
+      continue;
+    }
+    // The same NOT NULL guard aborts if another admission committed an
+    // active identity after our read. No partial cohort or second job is
+    // accepted. A completed identity is not a persistent idempotency key.
+    statements.push(db.prepare(`INSERT INTO app_scan_jobs(id,extension_id,version,profile,status,lifecycle_stage,requester_hash,scan_purpose,expected_scanner_build,target_platform,created_at,updated_at,last_event_at)
+      VALUES(CASE WHEN EXISTS (SELECT 1 FROM app_scan_jobs WHERE ${activePredicate}) THEN NULL ELSE ? END,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(extensionId,version,id,extensionId,version,"deep","queued","queued",`canonical-${scan_purpose}`,scan_purpose,scanner_build,target_platform,now,now,now));
+    statements.push(db.prepare("INSERT INTO app_scan_job_events(job_id,stage,event_type,detail_json,created_at) VALUES(?,?,?,?,?)")
+      .bind(id,"queued","canonical_created",JSON.stringify({ extension_id: extensionId,version,scan_purpose,scanner_build }),now));
+    queued.push({ id, extension_id: extensionId,version,scan_purpose,status:"queued",deduplicated:false });
+  }
+  const writes = await db.batch(statements);
+  if (writes.length !== statements.length || writes.some(write => write.success !== true))
+    throw new Error("Fresh canonical batch outcome unavailable.");
+  return queued;
+}
+
 export async function enqueueCloudflareCanonicalJobs(jobs: readonly CloudflareCanonicalJobInput[]): Promise<Row[]> {
   const db = privateDb();
+  if (freshScanGenerationRequested()) return enqueueFreshCanonicalJobs(db, jobs);
   const queued: Row[] = [];
   for (const requested of jobs) {
     const product = await getCloudflareRegistryProduct<{ extension?: Row }>(requested.extension_id);

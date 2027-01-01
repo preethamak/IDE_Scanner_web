@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const harness = vi.hoisted(() => ({
   context: vi.fn(),
+  catalog: vi.fn(),
+  product: vi.fn(),
   supabase: vi.fn(() => { throw new Error("Compatibility provider must not be accessed"); }),
   dispatch: vi.fn(() => { throw new Error("Existing scanner workflow must not be dispatched"); }),
 }));
@@ -16,10 +18,10 @@ vi.mock("@/lib/supabaseServer", () => ({ serverDb: harness.supabase }));
 vi.mock("@/lib/supabaseRuntime", () => ({ runtimeSupabase: harness.supabase, runtimeServiceDb: harness.supabase }));
 vi.mock("@/lib/cloudflareGithubDispatch", () => ({ dispatchGithubDeepScan: harness.dispatch }));
 vi.mock("@/lib/cloudflareRegistry", () => ({
-  getCloudflareRegistryProduct: vi.fn(async () => ({ extension: { id: "publisher.extension" } })),
+  getCloudflareRegistryProduct: harness.product,
   getCloudflareRegistryCatalogExtension: vi.fn(async () => null),
   getCloudflareRegistryExtensionMetadata: vi.fn(async () => ({ source: "legacy", metadata: null })),
-  getCloudflareRegistrySection: vi.fn(async () => null),
+  getCloudflareRegistrySection: harness.catalog,
 }));
 vi.mock("@/lib/publicRegistrySnapshot", () => ({
   getPublicRegistrySnapshot: vi.fn(async () => null), getPublicRegistryProduct: vi.fn(async () => null),
@@ -225,6 +227,9 @@ beforeEach(() => {
   };
   harness.context.mockReset().mockImplementation(() => ({ env }));
   harness.supabase.mockClear(); harness.dispatch.mockClear();
+  harness.product.mockReset().mockImplementation(async (id: string) => id === extension ? { extension: { id } } : null);
+  const fixtureIds = [extension, "fixture.extra", ...["publisher", "partial", "race"].flatMap(prefix => Array.from({ length: 10 }, (_, i) => "fixture." + prefix + "-" + i))];
+  harness.catalog.mockReset().mockImplementation(async (section: string) => section === "catalog" ? { catalog: fixtureIds.map(id => ({ id })) } : null);
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("No remote requests in offline generation rehearsal"); }));
 });
 afterEach(() => {
@@ -282,6 +287,149 @@ describe("fresh scan generation through actual authenticated route entry points 
     const exact = await exactRead(scanId);
     expect(exact.status).toBe(200);
     expect(await exact.json()).toMatchObject({ scan: { id: scanId, artifact_sha256: artifactSha } });
+  });
+
+  it("rehearses ten distinct jobs through real routes with bounded, exact terminal accounting", async () => {
+    // A synthetic rehearsal is not acquisition proof, publication, or a
+    // hosted capacity measurement. Never dispatch the external scanner.
+    const jobs = Array.from({ length: 10 }, (_, i) => ({
+      ...canonicalJob, extension_id: "fixture.publisher-" + i,
+    }));
+    const admission = { jobs, scan_generation: generation };
+    const initial = snapshot(current);
+    for (const response of [
+      await enqueue(jobRequest(admission, false)),
+      await enqueue(jobRequest(admission, true, "https://abscissa.dev")),
+      await enqueue(jobRequest({ ...admission, scan_generation: previousGeneration })),
+    ]) expect([401, 409]).toContain(response.status);
+    expect(snapshot(current)).toEqual(initial);
+
+    const queued = await enqueue(jobRequest(admission));
+    expect(harness.catalog).toHaveBeenCalledTimes(1);
+    expect(harness.product).not.toHaveBeenCalled();
+    expect(queued.status).toBe(200);
+    const result = await queued.json();
+    expect(result.scan_generation).toBe(generation);
+    expect(result.jobs).toHaveLength(10);
+    expect(new Set(result.jobs.map((j: { id: string }) => j.id)).size).toBe(10);
+    expect(result.jobs.map((j: { extension_id: string }) => j.extension_id)).toEqual(jobs.map(j => j.extension_id));
+    expect(count(current, "app_scan_jobs")).toBe(10);
+    // Simulate a duplicate admission before any claims. Only exact queued
+    // jobs may be reused. Never retry an uncertain write automatically.
+    const duplicate = await enqueue(jobRequest(admission));
+    expect(duplicate.status).toBe(200);
+    const dedup = await duplicate.json();
+    expect(dedup.jobs.map((j: { id: string }) => j.id)).toEqual(result.jobs.map((j: { id: string }) => j.id));
+    expect(dedup.jobs.every((j: { deduplicated: boolean }) => j.deduplicated)).toBe(true);
+    expect(count(current, "app_scan_jobs")).toBe(10);
+
+    const scanIds = new Set<string>();
+    for (let i = 0; i < jobs.length; i++) {
+      const job = result.jobs[i].id;
+      const input = { ...claimInput(job), runner_id: "fixture-runner-" + i, scan_generation: generation };
+      const claimed = await claim(jobRequest(input));
+      expect(claimed.status).toBe(200);
+      const receipt = await claimed.json();
+      expect(receipt).toMatchObject({
+        id: job, extension_id: jobs[i].extension_id, version: jobs[i].version,
+        scan_generation: generation, callback_url: origin + "/api/internal/scan-results",
+        scan_attempt: { ...fixtureAttempt, runner_id: input.runner_id },
+      });
+      const running = snapshot(current);
+      const bundle = validBundle();
+      bundle.extensions[0].extension_id = jobs[i].extension_id;
+      bundle.extensions[0].artifact_identity.extension_id = jobs[i].extension_id;
+      const success = i < 8;
+      const payload = {
+        job_id: job, scan_generation: generation, scan_attempt: receipt.scan_attempt,
+        ...(success ? { bundle } : { error: "synthetic failure" }),
+      };
+      // An attempt for a different runner cannot commit this job.
+      const wrong = await callback(signedCallback({
+        ...payload, scan_attempt: { ...receipt.scan_attempt, runner_id: "wrong-runner" },
+      }));
+      expect(wrong.status).toBe(409);
+      expect(snapshot(current)).toEqual(running);
+      const response = await callback(signedCallback(payload));
+      expect(response.status).toBe(200);
+      const terminal = await response.json();
+      if (success) {
+        expect(terminal.scan_id).toEqual(expect.any(String));
+        scanIds.add(terminal.scan_id);
+      } else expect(terminal).toEqual({ status: "failed" });
+      const committed = snapshot(current);
+      expect(await (await callback(signedCallback(payload))).json()).toEqual(terminal);
+      expect(snapshot(current)).toEqual(committed);
+    }
+    expect(scanIds.size).toBe(8);
+    expect(current.prepare("SELECT status,COUNT(*) AS n FROM app_scan_jobs GROUP BY status ORDER BY status").all()).toEqual([
+      { status: "complete", n: 8 }, { status: "failed", n: 2 },
+    ]);
+    expect(count(current, "app_scan_reports")).toBe(8);
+    expect(current.prepare("SELECT COUNT(*) AS n FROM app_scan_publication_release_reports").get()?.n).toBe(0);
+    expect((await claim(jobRequest({ ...claimInput(), scan_generation: generation }))).status).toBe(204);
+    expect(previousHandle.batch).not.toHaveBeenCalled();
+    expect(legacyHandle.batch).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on absent or ambiguous catalog identity without hydrating a report", async () => {
+    const pristine = snapshot(current);
+    harness.catalog.mockResolvedValueOnce(null);
+    expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }))).status).toBe(503);
+    harness.catalog.mockResolvedValueOnce({ catalog: [{ id: extension }, { id: extension.toUpperCase() }] });
+    expect((await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }))).status).toBe(503);
+    expect(snapshot(current)).toEqual(pristine);
+    expect(harness.product).not.toHaveBeenCalled();
+  });
+
+  it("rolls back all jobs and their creation events on a sixth-insert failure", async () => {
+    const jobs = Array.from({ length: 10 }, (_, i) => ({
+      ...canonicalJob, extension_id: "fixture.partial-" + i,
+    }));
+    const pristine = snapshot(current);
+    current.exec("CREATE TRIGGER fixture_abort_sixth BEFORE INSERT ON app_scan_jobs WHEN NEW.extension_id='fixture.partial-5' BEGIN SELECT RAISE(ABORT,'synthetic admission failure'); END;");
+    const result = await enqueue(jobRequest({ jobs, scan_generation: generation }));
+    expect(result.status).toBe(503);
+    expect(snapshot(current)).toEqual(pristine);
+  });
+
+  it("rejects duplicate input before writes and a concurrent admission before partial commit", async () => {
+    const jobs = Array.from({ length: 10 }, (_, i) => ({
+      ...canonicalJob, extension_id: "fixture.race-" + i,
+    }));
+    const pristine = snapshot(current);
+    expect((await enqueue(jobRequest({ jobs: [jobs[0], { ...jobs[0], extension_id: jobs[0].extension_id.toUpperCase() }], scan_generation: generation }))).status).toBe(503);
+    expect(snapshot(current)).toEqual(pristine);
+    const competitor = "cccccccc-2222-4222-8222-cccccccccccc";
+    let raced: ReturnType<typeof snapshot> | undefined;
+    beforeNextBatch = async () => {
+      current.prepare("INSERT INTO app_scan_jobs(id,extension_id,version,scan_purpose,status,expected_scanner_build,target_platform,created_at,updated_at) VALUES(?,?,?,'public_intelligence','queued',?,?,?,?)")
+        .run(competitor,jobs[5].extension_id,jobs[5].version,build,"universal",ts,ts);
+      raced = snapshot(current);
+    };
+    const result = await enqueue(jobRequest({ jobs, scan_generation: generation }));
+    expect(result.status).toBe(503);
+    expect(raced).toBeDefined();
+    expect(snapshot(current)).toEqual(raced);
+  });
+
+  it("rejects a conflicting active build and a terminal dedup turnover without creating partial work", async () => {
+    const jobs = [canonicalJob, { ...canonicalJob, extension_id: "fixture.extra" }];
+    const original = await enqueue(jobRequest({ jobs: [canonicalJob], scan_generation: generation }));
+    expect(original.status).toBe(200);
+    const existing = (await original.json()).jobs[0].id;
+    const queued = snapshot(current);
+    expect((await enqueue(jobRequest({ jobs: [{ ...canonicalJob, scanner_build: "c".repeat(40) }, jobs[1]], scan_generation: generation }))).status).toBe(503);
+    expect(snapshot(current)).toEqual(queued);
+    let raced: ReturnType<typeof snapshot> | undefined;
+    beforeNextBatch = async () => {
+      current.prepare("UPDATE app_scan_jobs SET status='complete' WHERE id=?").run(existing);
+      raced = snapshot(current);
+    };
+    expect((await enqueue(jobRequest({ jobs, scan_generation: generation }))).status).toBe(503);
+    expect(raced).toBeDefined();
+    expect(snapshot(current)).toEqual(raced);
+    expect(count(current, "app_scan_jobs")).toBe(1);
   });
 
   for (const workerFailure of [false, true]) {
