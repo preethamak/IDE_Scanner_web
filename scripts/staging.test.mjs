@@ -68,22 +68,107 @@ describe("testui deployment", () => {
       expect(workflow.indexOf("node scripts/require-staging.mjs")).toBeLessThan(workflow.indexOf("CLOUDFLARE_API_TOKEN"));
     }
   });
-  it("accepts identical merged contents but rejects untested edits, old runs and wrong branches", () => {
-    vi.stubEnv("GITHUB_REF","refs/heads/main");
-    vi.stubEnv("GITHUB_SHA","main-sha");
-    const run = {id: 1, head_branch:"staging", head_sha:"test-sha", status:"completed", conclusion:"success"};
-    const deploy = (tree, runs) => requireStaging(path => ({
-      "commits/main": {sha:"main-sha",commit:{tree:{sha:"tested"}}},
-      "commits/staging": {sha:"test-sha",commit:{tree:{sha:tree}}},
-    }[path] || {workflow_runs:runs}));
-    expect(() => deploy("tested", [run])).not.toThrow();
-    expect(() => deploy("different", [run])).toThrow();
-    for (const patch of [{head_sha:"old"}, {head_branch:"main"}, {conclusion:"failure"}, {status:"in_progress"}]) {
-      expect(() => deploy("tested", [{...run,...patch}])).toThrow();
+  const mainSha = "a".repeat(40), stageSha = "b".repeat(40), treeSha = "c".repeat(40);
+  const oldSha = "d".repeat(40), driftTree = "e".repeat(40);
+  const runId = 53012345678;
+  const latestEndpoint = "actions/workflows/staging.yml/runs?branch=staging&per_page=1";
+  const successfulRun = { id: runId, head_branch: "staging", head_sha: stageSha, status: "completed", conclusion: "success" };
+  function gateFixture(overrides = {}) {
+    vi.stubEnv("GITHUB_REF", "refs/heads/main");
+    vi.stubEnv("GITHUB_SHA", mainSha);
+    const values = {
+      "commits/main": { sha: mainSha, commit: { tree: { sha: treeSha } } },
+      "commits/staging": { sha: stageSha, commit: { tree: { sha: treeSha } } },
+      [latestEndpoint]: { workflow_runs: [successfulRun] },
+      ...overrides,
+    };
+    return vi.fn((endpoint) => values[endpoint]);
+  }
+  it("accepts only the exact current main and successful latest staging run for an identical full tree", () => {
+    const api = gateFixture();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(() => requireStaging(api)).not.toThrow();
+      expect(api.mock.calls.map(([endpoint]) => endpoint)).toEqual(["commits/staging", "commits/main", latestEndpoint]);
+      expect(log).toHaveBeenCalledWith(`Verified staging run ${runId} for tree ${treeSha}; main ${mainSha}; staging ${stageSha}`);
+    } finally {
+      log.mockRestore();
     }
-    expect(() => deploy("tested", [])).toThrow();
-    vi.stubEnv("GITHUB_REF","refs/heads/staging");
-    expect(() => deploy("tested", [run])).toThrow();
+  });
+  it("reports the full-tree mismatch and exact revisions without checking or bypassing staging workflow evidence", () => {
+    const api = gateFixture({ "commits/staging": { sha: stageSha, commit: { tree: { sha: driftTree } } } });
+    expect(() => requireStaging(api)).toThrow(
+      `The contents of main differ from staging. Test the final changes on staging first. trigger ${mainSha}; main ${mainSha} tree ${treeSha}; staging ${stageSha} tree ${driftTree}. Reconcile the full tracked tree into staging`,
+    );
+    expect(api).not.toHaveBeenCalledWith(latestEndpoint);
+  });
+  it("rejects a stale workflow SHA or any non-main ref before evaluating the deployment run", () => {
+    const stale = gateFixture();
+    vi.stubEnv("GITHUB_SHA", oldSha);
+    expect(() => requireStaging(stale)).toThrow(`Only the current main commit may deploy. trigger ${oldSha}; main ${mainSha}`);
+    expect(stale).not.toHaveBeenCalledWith(latestEndpoint);
+    const wrong = gateFixture();
+    vi.stubEnv("GITHUB_REF", "refs/heads/staging");
+    expect(() => requireStaging(wrong)).toThrow("Only the current main commit may deploy.");
+    expect(wrong).not.toHaveBeenCalledWith(latestEndpoint);
+  });
+  it.each([
+    { head_sha: oldSha }, { head_branch: "main" }, { conclusion: "failure" }, { status: "in_progress" },
+    { id: null }, { id: "invalid-run-id" },
+  ])("rejects incomplete, wrong or malformed latest run evidence %j", patch => {
+    const api = gateFixture({ [latestEndpoint]: { workflow_runs: [{ ...successfulRun, ...patch }] } });
+    expect(() => requireStaging(api)).toThrow("The latest staging deployment must pass before production.");
+    expect(api.mock.calls.filter(([endpoint]) => endpoint === latestEndpoint)).toHaveLength(1);
+  });
+  it("never selects an older successful run from an unexpected list", () => {
+    for (const payload of [
+      undefined, {}, { workflow_runs: null }, { workflow_runs: [] }, { workflow_runs: [null] },
+      { workflow_runs: [{ ...successfulRun, status: "in_progress", conclusion: null }, successfulRun] },
+    ]) {
+      const api = gateFixture({ [latestEndpoint]: payload });
+      expect(() => requireStaging(api)).toThrow("latest run evidence unavailable");
+      expect(api.mock.calls.filter(([endpoint]) => endpoint === latestEndpoint)).toHaveLength(1);
+    }
+  });
+  it("reports latest staging status as safe evidence and the operator's exact action", () => {
+    const api = gateFixture({ [latestEndpoint]: { workflow_runs: [{ ...successfulRun, head_sha: oldSha, status: "in_progress", conclusion: null }] } });
+    expect(() => requireStaging(api)).toThrow(`latest run ${runId}; head ${oldSha}; staging branch yes; completed no; successful no. Inspect the latest staging workflow for the exact staging revision`);
+  });
+  it("fails closed on malformed commit evidence without logging raw strings or throwing a shape TypeError", () => {
+    const raw = "\\n::error::private-token-fixture";
+    for (const invalid of [null, {}, { sha: raw }, { sha: stageSha, commit: { tree: { sha: raw } } }]) {
+      const api = gateFixture({ "commits/staging": invalid });
+      let message = "";
+      try { requireStaging(api); } catch (error) { message = error.message; }
+      expect(message).toContain("The contents of main differ from staging.");
+      expect(message).toContain("unavailable");
+      expect(message).not.toContain(raw);
+      expect(message).not.toContain("private-token-fixture");
+    }
+    const invalidMain = gateFixture({ "commits/main": { sha: raw, commit: { tree: { sha: raw } } } });
+    expect(() => requireStaging(invalidMain)).toThrow("Only the current main commit may deploy.");
+    expect(invalidMain).not.toHaveBeenCalledWith(latestEndpoint);
+  });
+  it("does not interpolate untrusted run IDs, branch names, statuses or API error bodies", () => {
+    const raw = "\\n::error::private-token-fixture";
+    const api = gateFixture({ [latestEndpoint]: { workflow_runs: [{ id: raw, head_sha: raw, head_branch: raw, status: raw, conclusion: raw }] } });
+    let message = "";
+    try { requireStaging(api); } catch (error) { message = error.message; }
+    expect(message).toContain("latest run unavailable; head unavailable; staging branch no; completed no; successful no");
+    expect(message).not.toContain("private-token-fixture");
+    const failure = gateFixture();
+    failure.mockImplementation(() => { throw new Error(raw); });
+    try { requireStaging(failure); } catch (error) { message = error.message; }
+    expect(message).toContain("Cannot verify staging commit from GitHub.");
+    expect(message).not.toContain("private-token-fixture");
+    const latestFailure = gateFixture();
+    latestFailure.mockImplementation((endpoint) => {
+      if (endpoint === latestEndpoint) throw new Error(raw);
+      return endpoint === "commits/main" ? { sha: mainSha, commit: { tree: { sha: treeSha } } } : { sha: stageSha, commit: { tree: { sha: treeSha } } };
+    });
+    try { requireStaging(latestFailure); } catch (error) { message = error.message; }
+    expect(message).toContain("Cannot verify latest staging deployment from GitHub.");
+    expect(message).not.toContain("private-token-fixture");
   });
   it("protects all static assets and requires one GitHub owner", () => {
     expect(stagingConfig(settings).assets.run_worker_first).toBe(true);
