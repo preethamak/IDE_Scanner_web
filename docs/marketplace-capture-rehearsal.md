@@ -48,8 +48,13 @@ Open VSX's native exact version metadata model exposes namespace, name, version
 and platform, but does not expose a persistent listing UUID. We deliberately
 return `openvsx-listing-identity-unresolved` rather than invent a listing identity
 from the bare name, use the Marketplace ID, or accept an unvalidated compatibility
-endpoint. Inspect the compatibility API's stable identity and native metadata
-agreement separately before adding an Open VSX adapter.
+endpoint. Upstream source confirms the compatibility UUID itself is unsuitable as an
+immutable provider-native identity: LocalVSCodeService returns the mutable public
+IDs, VSCodeIdService obtains IDs from the upstream gallery, and VSCodeIdUpdateService
+refreshes/reassigns public IDs (including random replacement on collisions). The
+same UUID can therefore mean different provider listings, and it can change
+for one listing. A separate provider-native durable identity contract is needed;
+compatibility/native field agreement alone cannot establish it.
 
 Provider schema references:
 
@@ -57,6 +62,9 @@ Provider schema references:
 - [VS Code query filter and flag definitions](https://github.com/microsoft/vscode/blob/main/src/vs/platform/extensionManagement/common/extensionGalleryManifestService.ts)
 - [VSCE universal platform null/absence semantics](https://github.com/microsoft/vscode-vsce/blob/main/src/publish.ts)
 - [Open VSX native Extension metadata fields](https://github.com/eclipse-openvsx/openvsx/blob/main/server/src/main/java/org/eclipse/openvsx/json/ExtensionJson.java)
+- [Open VSX compatibility response public IDs](https://github.com/eclipse-openvsx/openvsx/blob/main/server/src/main/java/org/eclipse/openvsx/adapter/LocalVSCodeService.java)
+- [Open VSX upstream public ID resolution](https://github.com/eclipse-openvsx/openvsx/blob/main/server/src/main/java/org/eclipse/openvsx/adapter/VSCodeIdService.java)
+- [Open VSX public ID replacement/update policy](https://github.com/eclipse-openvsx/openvsx/blob/main/server/src/main/java/org/eclipse/openvsx/adapter/VSCodeIdUpdateService.java)
 
 ## Remaining gates
 
