@@ -100,21 +100,23 @@ export async function readCurrentRuleCatalogRehearsal(adapter: {
  * not permission to retire something else. No state is written.
  */
 export function proposeRuleCatalogRetirement(current: unknown, requestedTarget: unknown): RetirementProposal | null {
-  const state = record(current);
-  const target = record(requestedTarget);
-  const active = record(state?.activeRelease);
-  if (!target || !state || state.status !== "active" || !revision(state.revision)
-    || state.revision >= Number.MAX_SAFE_INTEGER || state.revision !== target.revision
-    || !active || active.active !== 1 || !canonicalId(target.releaseId)
-    || !digest(target.artifactSha256) || active.id !== target.releaseId
-    || active.rules_artifact_sha256 !== target.artifactSha256
-    || !retirementReason(target.reason)) return null;
-  return {
-    expectedRevision: state.revision,
-    next: { revision: state.revision + 1, status: "retired", activeRelease: null,
-      retiredReleaseId: target.releaseId, retiredArtifactSha256: target.artifactSha256, reason: target.reason },
-    mutationAuthorized: false,
-  };
+  try {
+    const state = record(current);
+    const target = record(requestedTarget);
+    const active = record(state?.activeRelease);
+    if (!target || !state || state.status !== "active" || !revision(state.revision)
+      || state.revision >= Number.MAX_SAFE_INTEGER || state.revision !== target.revision
+      || !active || active.active !== 1 || !canonicalId(target.releaseId)
+      || !digest(target.artifactSha256) || active.id !== target.releaseId
+      || active.rules_artifact_sha256 !== target.artifactSha256
+      || !retirementReason(target.reason)) return null;
+    return {
+      expectedRevision: state.revision,
+      next: { revision: state.revision + 1, status: "retired", activeRelease: null,
+        retiredReleaseId: target.releaseId, retiredArtifactSha256: target.artifactSha256, reason: target.reason },
+      mutationAuthorized: false,
+    };
+  } catch { return null; }
 }
 
 /**
@@ -125,15 +127,18 @@ export function proposeRuleCatalogRetirement(current: unknown, requestedTarget: 
  * No actual writer permission is conferred by this result.
  */
 export function matchesRetiredRuleCatalogReadback(value: unknown, authoritative: unknown): boolean {
-  const state = record(authoritative);
-  const proposal = record(value);
-  const next = record(proposal?.next);
-  return !!state && !!proposal && !!next && proposal.mutationAuthorized === false
-    && revision(proposal.expectedRevision) && revision(next.revision)
-    && next.revision === proposal.expectedRevision + 1
-    && next.activeRelease === null && next.status === "retired"
-    && canonicalId(next.retiredReleaseId) && digest(next.retiredArtifactSha256) && retirementReason(next.reason)
-    && state.revision === next.revision && state.status === "retired" && state.activeRelease === null
-    && state.retiredReleaseId === next.retiredReleaseId && state.retiredArtifactSha256 === next.retiredArtifactSha256
-    && state.reason === next.reason;
+  try {
+    const state = record(authoritative);
+    const proposal = record(value);
+    const next = record(proposal?.next);
+    return !!state && !!proposal && !!next && proposal.mutationAuthorized === false
+      && revision(proposal.expectedRevision) && revision(next.revision)
+      && next.revision === proposal.expectedRevision + 1
+      && next.mutationAuthorized === undefined && state.mutationAuthorized === undefined
+      && next.activeRelease === null && next.status === "retired"
+      && canonicalId(next.retiredReleaseId) && digest(next.retiredArtifactSha256) && retirementReason(next.reason)
+      && state.revision === next.revision && state.status === "retired" && state.activeRelease === null
+      && state.retiredReleaseId === next.retiredReleaseId && state.retiredArtifactSha256 === next.retiredArtifactSha256
+      && state.reason === next.reason;
+  } catch { return false; }
 }
