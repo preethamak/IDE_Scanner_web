@@ -66,7 +66,10 @@ checks both historical databases remain unchanged and read-only.
 
 Previously fresh admission used sequential inserts and could persist five rows
 before a sixth-insert failure. Fresh-only admission now validates the entire
-plan against local registry identity, refuses case-equivalent duplicate input,
+plan against a single compact local registry catalog snapshot, without per-job
+report hydration (catalog-only IDs can be admitted); absent or case-ambiguous
+listed IDs stop the batch. The fixture includes ten such IDs without reports.
+It refuses case-equivalent duplicate input,
 ambiguous active jobs and conflicting build/purpose/platform without rebinding,
 and writes creation events and jobs in the same D1 batch transaction. An explicit
 in-batch constraint guard on the existing NOT NULL job ID aborts and rolls back
