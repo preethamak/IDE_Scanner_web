@@ -240,3 +240,18 @@ test("a late release queue response cannot cross workspace boundaries", async ({
   await expect(queue.getByText("qa.team-two", { exact: true })).toBeVisible();
   await expect(queue.getByText("qa.private-team-one", { exact: true })).toHaveCount(0);
 });
+
+test("workspace distinguishes overdue registry checks from delivery failures", async ({ page }) => {
+  await installWorkspace(page);
+  const message = "The expected registry check is overdue. New releases may not have been observed.";
+  await page.route("**/api/teams/team-1/watchlist", (route) => route.fulfill({ json: {
+    items: [{ extension_id: extensionId, created_at: "2026-11-07T00:00:00.000Z", baseline_version: "1.2.2", monitoring_state: "monitoring" }],
+    health: { status: "degraded", last_checked_at: "2026-11-07T00:00:00.000Z", next_check_at: "2026-11-07T06:00:00.000Z", cadence_hours: 6, error: message },
+  } }));
+  await page.goto("/workspace?view=overview");
+  const health = page.getByRole("button", { name: /Workspace health/ });
+  await expect(health).toContainText("Needs attention");
+  await expect(health).toContainText(message);
+  await expect(health).not.toContainText("Delivery needs attention");
+  await expect(page.getByText("Delivery failures", { exact: true }).locator("..")).toContainText("0");
+});
