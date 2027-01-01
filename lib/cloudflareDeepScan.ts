@@ -18,7 +18,7 @@ import { freshScanGenerationRequested, FreshScanGenerationUnavailableError } fro
 import { attemptBindings, callbackReceipt, FreshScanAttemptMismatchError, FreshScanAttemptStorageError, runningAttemptPredicate, sameScanAttempt, parseScanAttempt, type FreshCallbackFence } from "./scanAttemptFence";
 import { deepScanSupportError, resolveMarketplaceExtension, type MarketplaceRegistry } from "@/lib/marketplace";
 import { DeepScanUnsupportedError } from "@/lib/deepScanSupport";
-import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct } from "@/lib/cloudflareRegistry";
+import { getCloudflareRegistryCatalogExtension, getCloudflareRegistryProduct, getCloudflareRegistrySection } from "@/lib/cloudflareRegistry";
 import { markCloudflareRunnerClaimed, markCloudflareRunnerCompleted, markCloudflareRunnerError, recordCloudflareRunnerHeartbeat } from "@/lib/cloudflareRunnerStatus";
 import { dispatchGithubDeepScan } from "@/lib/cloudflareGithubDispatch";
 import { publicCanonicalError } from "@/lib/publicCanonicalContract";
@@ -88,12 +88,24 @@ async function enqueueFreshCanonicalJobs(db: PrivateDatabase, jobs: readonly Clo
   const seen = new Set<string>();
   const plan: Array<{ requested: CloudflareCanonicalJobInput; extensionId: string; existing: Row | null; id: string }> = [];
   const activePredicate = `extension_id=? COLLATE NOCASE AND version=? AND profile='deep' AND ${canonicalWork} AND status IN ('queued','running')`;
+  // One compact catalog snapshot per batch, not one hydrated report per ID.
+  // Catalog-only discovered extensions can be admitted without an old report.
+  // This checks identity only; it does not prove version/provider bytes.
+  const catalog = await getCloudflareRegistrySection<unknown>("catalog");
+  const entries = Array.isArray(catalog) ? catalog :
+    catalog && typeof catalog === "object" && "catalog" in catalog && Array.isArray(catalog.catalog) ? catalog.catalog : null;
+  if (!entries) throw new Error("Fresh canonical catalog unavailable.");
+  const indexed = new Map<string, string | null>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || typeof entry.id !== "string") continue;
+    const key = entry.id.toLowerCase();
+    indexed.set(key, indexed.has(key) ? null : entry.id);
+  }
   for (const requested of jobs) {
-    // Never issue marketplace fallback from an isolated queue admission.
-    const product = await getCloudflareRegistryProduct<{ extension?: Row }>(requested.extension_id);
-    const extensionId = String(product?.extension?.id || product?.extension?.extension_id || "");
-    if (!extensionId || extensionId.toLowerCase() !== requested.extension_id.toLowerCase())
-      throw new Error("Fresh canonical identity unavailable.");
+    // Never issue marketplace or report hydration fallback in fresh admission.
+    const extensionId = indexed.get(requested.extension_id.toLowerCase());
+    if (!extensionId || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$/.test(extensionId))
+      throw new Error("Fresh canonical identity unavailable or ambiguous.");
     const key = JSON.stringify([extensionId.toLowerCase(), requested.version]);
     if (seen.has(key)) throw new Error("Fresh canonical input contains duplicate identity.");
     seen.add(key);
