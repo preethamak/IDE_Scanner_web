@@ -60,8 +60,20 @@ describe("Cloudflare public status GET", () => {
     teams = [{ state_json: "invalid" }];
     expect(await notification()).toMatchObject({ overall: "unknown", service: { state: "unknown" } });
   });
+  it.each([null, "invalid", [], { enabled: true }, { enabled: "false", kind: "generic_webhook", target: "fixture" }, { enabled: true, kind: "unknown", target: "fixture" }])("does not infer idle from malformed channel %j", async (entry) => {
+    teams = [{ state_json: JSON.stringify({ channels: [{ enabled: false }, entry] }) }];
+    expect(await notification()).toMatchObject({ overall: "unknown", service: { state: "unknown" } });
+  });
+  it("retains confirmed explicitly disabled channels", async () => {
+    teams = [{ state_json: JSON.stringify({ channels: [{ enabled: false }] }) }];
+    expect(await notification()).toMatchObject({ overall: "operational", service: { state: "operational" } });
+  });
+  it("does not infer idle from a missing channels field", async () => {
+    teams = [{ state_json: "{}" }];
+    expect(await notification()).toMatchObject({ overall: "unknown", service: { state: "unknown" } });
+  });
   it("does not claim healthy when an enabled channel has no samples", async () => {
-    teams = [{ state_json: JSON.stringify({ channels: [{ enabled: true, target: "fixture" }] }) }];
+    teams = [{ state_json: JSON.stringify({ channels: [{ enabled: true, kind: "generic_webhook", target: "fixture" }] }) }];
     expect(await notification()).toMatchObject({ overall: "unknown", service: { state: "unknown" } });
   });
   it("preserves observed failed deliveries even when configuration lookup fails", async () => {
