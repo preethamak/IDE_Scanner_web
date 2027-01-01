@@ -9,7 +9,7 @@ import { preflightSnapshot } from "./preflight-snapshot-sync.mjs";
 
 const SNAPSHOT = "public/registry-snapshot.json";
 
-function fixture(use) {
+function fixture(runFixture) {
   const directory = mkdtempSync(join(tmpdir(), "snapshot-preflight-"));
   const origin = join(directory, "origin.git");
   const writer = join(directory, "writer");
@@ -45,7 +45,7 @@ function fixture(use) {
     const main = commit("First generated refresh");
     publish("main");
     git(directory, "clone", "--branch", "staging", origin, operator);
-    use({
+    runFixture({
       base, main, staging, writer, origin, operator, git, write, commit, publish,
       inspect: (options = {}) => preflightSnapshot({ cwd: operator, ...options }),
       branch: () => git(operator, "switch", "-c", "snapshot-sync/fixture"),
