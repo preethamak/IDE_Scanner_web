@@ -64,15 +64,27 @@ storage. There is no attested membership or publication. The fixture forbids all
 network calls, compatibility-provider fallback and old scanner dispatch, and
 checks both historical databases remain unchanged and read-only.
 
-The fixture also deliberately aborts the sixth insert in a ten-job admission.
-The current route can return 503 after five rows have already persisted. A
-generation-aware hosted dispatcher MUST stop on any uncertain admission or
-receipt, inspect exact durable job identities in that isolated writer, and
-reconcile before any retry. A failed HTTP response is not proof that nothing was
-queued. Blind replay after terminal completion can create a second job; the
-sequential duplicate case above is only for already queued canonical jobs.
+Previously fresh admission used sequential inserts and could persist five rows
+before a sixth-insert failure. Fresh-only admission now validates the entire
+plan against local registry identity, refuses case-equivalent duplicate input,
+ambiguous active jobs and conflicting build/purpose/platform without rebinding,
+and writes creation events and jobs in the same D1 batch transaction. An explicit
+in-batch constraint guard on the existing NOT NULL job ID aborts and rolls back
+the transaction if a previously observed active identity changes or a competitor
+appears before insertion. The actual SQLite fixture forces a sixth-insert
+failure and two races (competing enqueue and settled dedup target), checking no
+partial writes. Legacy admission is unchanged.
 
-This is not a hosted measurement, global admission quota, atomic batch enqueue,
+The guard prevents concurrent active duplicates within this new fresh route;
+it is not protection against direct/legacy writers bypassing the isolated
+protocol, which must be disabled before activation. Provider identity is not yet
+persisted in the job, and no source provenance is certified. A hosted dispatcher
+MUST stop on any uncertain admission or receipt, inspect exact durable identities,
+and reconcile before retry. A failed HTTP response is not proof of rollback when
+the network outcome is uncertain. Blind replay after terminal completion can
+create a second job; the duplicate case only covers already-active exact jobs.
+
+This is not a hosted measurement, global admission quota,
 authorization to set the fresh flag, or evidence of acquired provider bytes.
 Before an operator approves any real run, verify the current/previous/legacy,
 registry and agent physical identities (not just handle inequality), isolated
