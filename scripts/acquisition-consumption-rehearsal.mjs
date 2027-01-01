@@ -39,6 +39,8 @@ export function consumeAcquisitionForRehearsal({ db, input, artifactReadback, re
     const envelopeSha = sha256(Buffer.from(JSON.stringify({payload:expectation.envelope.payload,signature:expectation.envelope.signature}), "utf8"));
     const a = binding.attempt, p = binding.provider_request;
     const attemptKey = [binding.scan_generation, binding.job_id, a.attempt_count];
+    const foreignKeys = db.prepare("PRAGMA foreign_keys").get()?.foreign_keys;
+    if (foreignKeys !== 1 && foreignKeys !== 1n) return result("storage-unavailable");
     db.exec("BEGIN IMMEDIATE");
     began = true;
     const current = db.prepare(`SELECT 1 FROM rehearsal_current_acquisition_claim
