@@ -9,7 +9,7 @@ import { cloudflarePrivateAvailable, failCloudflareScan, freshCallbackAdmission,
 import { runtimeEnv } from "@/lib/runtimeEnv";
 import { privateDb } from "@/lib/cloudflarePrivate";
 import { freshScanGenerationId, freshScanGenerationRequested, freshScanRequestOriginMatches, FreshScanGenerationUnavailableError, scanGenerationUnavailableResponse, scanGenerationMismatchResponse } from "@/lib/scanGenerationState";
-import { attemptMismatchResponse, FreshScanAttemptMismatchError, FreshScanAttemptStorageError, parseScanAttempt, type FreshCallbackFence } from "@/lib/scanAttemptFence";
+import { attemptMismatchResponse, FreshScanAttemptMismatchError, FreshScanAttemptStorageError, parseScanAttempt, parseFreshProviderRequest, type FreshCallbackFence } from "@/lib/scanAttemptFence";
 import { reconcileBatchJob } from "@/lib/multiScan/callbacks";
 import { startBatchAdmission } from "@/lib/multiScan/admission";
 
@@ -113,7 +113,7 @@ export async function POST(request: Request) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return NextResponse.json({ error: "Scan callback payload must be an object." }, { status: 400 });
     }
-    const payload = parsed as { job_id?: unknown; bundle?: unknown; error?: unknown; prepared_report_objects?: unknown; scan_generation?: unknown; scan_attempt?: unknown };
+    const payload = parsed as { job_id?: unknown; bundle?: unknown; error?: unknown; prepared_report_objects?: unknown; scan_generation?: unknown; scan_attempt?: unknown; provider_request?: unknown };
     if (typeof payload.job_id !== "string" || !payload.job_id) return NextResponse.json({ error: "job_id is required." }, { status: 400 });
     if (payload.error !== undefined && typeof payload.error !== "string") {
       return NextResponse.json({ error: "error must be a string." }, { status: 400 });
@@ -125,7 +125,7 @@ export async function POST(request: Request) {
     // endpoint. Legacy callers omit this field; any explicit value is rejected.
     if (!freshScanGenerationRequested() && Object.hasOwn(payload, "scan_generation"))
       return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
-    if (!freshScanGenerationRequested() && Object.hasOwn(payload, "scan_attempt"))
+    if (!freshScanGenerationRequested() && (Object.hasOwn(payload, "scan_attempt") || Object.hasOwn(payload, "provider_request")))
       return NextResponse.json(attemptMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
     callbackJobId = payload.job_id;
     cloudflareCallback = cloudflarePrivateAvailable();
@@ -139,13 +139,21 @@ export async function POST(request: Request) {
         if (!freshScanRequestOriginMatches(request) || payload.scan_generation !== generation) return NextResponse.json(scanGenerationMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
         const attempt = parseScanAttempt(payload.scan_attempt);
         if (!attempt || payload.prepared_report_objects !== undefined) return NextResponse.json(attemptMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
-        fence = { attempt, bodySha256: createHash("sha256").update(body).digest("hex") };
+        const failure = payload.error !== undefined;
+        const providerRequest = failure ? null : parseFreshProviderRequest(payload.provider_request);
+        if ((!failure && !providerRequest) || (failure && (Object.hasOwn(payload, "provider_request") || Object.hasOwn(payload, "bundle"))))
+          return NextResponse.json(attemptMismatchResponse(), { status: 409, headers: { "Cache-Control": "no-store" } });
+        fence = { attempt, bodySha256: createHash("sha256").update(body).digest("hex"), ...(providerRequest ? { providerRequest } : {}) };
         // Current generation is authoritative. The pre-read is only an
         // admission check; each terminal mutation rechecks the attempt inside
         // its atomic D1 transaction.
         const state = await freshCallbackAdmission(db, payload.job_id, fence, payload.error !== undefined);
         if (state.status === "absent") return NextResponse.json({ error: "The scan job was not found." }, { status: 404, headers: { "Cache-Control": "no-store" } });
         if (state.status === "unclaimed") return NextResponse.json({ error: "The scan job is not claimed by the current generation.", code: "scan_job_not_claimed" }, { status: 409, headers: { "Cache-Control": "no-store" } });
+        // The signed request proves only the requested target. Neither the
+        // scanner's self-assertion nor its digest is independent acquisition
+        // provenance. No fresh success can enter public-eligible report storage.
+        if (!failure) throw new FreshScanGenerationUnavailableError();
         if (state.status === "failed") return NextResponse.json({ status: "failed" });
         if (state.status === "complete") return NextResponse.json({ scan_id: state.scanId });
         freshAdmissionPending = false;
