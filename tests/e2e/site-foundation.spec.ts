@@ -50,10 +50,17 @@ test("the sign-in menu and dark shell work on a content page", async ({ page }) 
   await page.setViewportSize({width:1366,height:768});
   await page.goto("/guides");
   const menu = page.getByRole("button", { name:"More", exact:true });
+  const panel = page.getByRole("navigation", { name:"Primary navigation" }).locator("#more-menu");
+  const link = panel.getByRole("link", { name:/MCP for AI/ });
   await menu.click();
-  await expect(page.getByRole("menu", { name:"More" })).toBeVisible();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  await expect(panel).toBeVisible();
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute("href", "/docs/mcp");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu", { name:"More" })).toBeHidden();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(panel).toBeHidden();
+  await expect(link).toBeHidden();
   await expect(page.getByRole("banner").getByRole("link", { name:"Sign in" })).toBeVisible();
 });
 
