@@ -42,9 +42,10 @@ noncanonical generation values are rejected with a sanitized HTTP 409, without
 looking up or updating either archive; an invalid topology returns HTTP 503
 without changing providers. The callback only addresses a current claimed job
 (or an existing terminal receipt); a previous-only/unknown ID returns 404
-without a fake failure acknowledgment. A repeated success keeps the existing
-report ID, a late failure cannot regress a durably saved result, and queued
-jobs cannot be finalized without claim. Exact historical reads still use the
+without a fake failure acknowledgment. A repeated success keeps the existing report ID only if its authenticated
+callback bytes and persisted attempt exactly match the atomic completion receipt.
+A different-body retry or late failure after result publication is rejected, as
+is a queued or superseded attempt. Exact historical reads still use the
 existing identity, digest and subscriber/guest ACL path, not this worker token.
 The exact read path cannot silently obtain a similarly named scan via a different
 SQL provider in fresh mode.
@@ -56,9 +57,32 @@ dispatch is suppressed in fresh mode. This PR does not connect the scanner,
 activate this feature or prove real dispatch/throughput; a matching reviewed
 scanner protocol, staging callback origin and operator approval remain
 required. No configuration, migration directory, workflow, paid service,
-production route or binding is modified. Neither a UUID nor this source-only
-boundary proves that the worker's attempt is still live; same-generation
-attempt fencing, cutover queue drain, source/target DB identity, old metadata
+production route or binding is modified. A UUID alone is not proof of worker attempt ownership. The additional
+source-only receiver attempt fence requires the authenticated claim response's
+`scan_attempt` (`attempt_count`, `runner_id`, `github_run_id`, `scanner_build`)
+inside the signed callback, with exact lowercase build, positive run ID and
+monotonic positive attempt count (do not reset/reuse counters in the same generation).
+The attempt object has exactly four fields; the run ID is a positive safe
+integer, with a canonical decimal string also accepted on claim. A fresh claim only binds an already known
+scanner build. A D1 batch conditionally inserts the result if that persisted
+attempt is still running; dependent chunk/preview, terminal job and receipt
+writes are anchored to the newly inserted scan ID. Failure receipt and the
+conditional terminal transition likewise share a transaction. Exact receipt
+replay checks job/attempt/scan ID and SHA-256 of the authenticated transport
+bytes; preserve the exact signed body for retries (recompressing or rebuilding
+JSON need not yield identical bytes). A missing or different receipt is a
+conflict, not a successful replay. Semantic rejection of a success bundle may
+record a fenced failed terminal state and return 422; retrying that rejected
+bundle or sending a different failure body does not acknowledge success.
+Only an exact explicit failure-body receipt can replay a failed response.
+Fresh callback runner-status telemetry is
+not written, because the existing global runner status has no attempt fence.
+The draft scanner counterpart #86 predates this attempt field and is not
+compatible; another reviewed sender change and independently verified
+staging protocol are required before activation. The offline SQLite transaction
+adapter validates the intended SQL ordering and race rejection, not hosted D1
+behavior or the end-to-end scanner release. Cutover queue drain, source/target DB
+identity, old metadata
 collision reconciliation, batch recovery, and credential isolation must also be
 reviewed before activation. Do not use this code as authorization to run a
 hosted staging canary.
@@ -76,6 +100,8 @@ read-only, with independently mapped current user subjects; registry/agent
 and compatibility providers are tripwires. A fixture-only synthetic attested
 publication row tests exact visibility after a successful candidate callback,
 not the production publication decision. Assertions check old-generation
-requests, missing identity, malformed/aliased bindings, valid idempotent
-receipt, archive ACLs, and the disabled-mode wire compatibility. This does
+requests, missing identity, malformed/aliased bindings, valid exact-body idempotent receipts, a fixture-only requeue and actual
+new claim between pre-read and terminal batch for both obsolete result and
+failure, chunk/preview nonmutation, archive ACLs, and disabled-mode wire
+compatibility. This does
 not exercise real D1 limits or the actual scanner's remote protocol.
