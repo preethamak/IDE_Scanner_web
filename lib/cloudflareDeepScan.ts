@@ -972,6 +972,7 @@ export async function failCloudflareScan(jobId: string, error: string, fence?: F
   const now = nowIso();
   const db = privateDb();
   if (freshScanGenerationRequested() !== Boolean(fence)) throw new FreshScanGenerationUnavailableError();
+  if (fence?.providerRequest) throw new FreshScanAttemptMismatchError();
   if (fence) {
     // Record the receipt before updating the row, in the same D1 transaction.
     // Both predicates see the exact current running attempt or both are no-ops.
