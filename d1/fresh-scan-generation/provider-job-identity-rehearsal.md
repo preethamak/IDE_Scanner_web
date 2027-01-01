@@ -13,7 +13,11 @@ immutable per job; a different build/purpose against an occupied slot must
 fail closed. A successful terminal job does not permanently reserve the slot.
 The fixture proves two providers and two Marketplace platforms remain distinct,
 conflicting admission rolls back a multi-job cohort, malformed/unmatched sidecars
-are rejected, and the claim view excludes every provider-less row.
+are rejected, and the claim view excludes every provider-less row. Direct sidecar
+updates/deletions and replacement of either the sidecar or its bound parent
+are rejected. A synthetic parent-delete fixture checks that a real foreign-key
+cascade occurs only after the parent is removed; this is not permission to
+delete jobs, and retention policy remains a separate operator decision.
 
 The explicit `universal` logical slot is the only Open VSX platform accepted
 in this rehearsal. This does not prove that its bytes or platform are available.
