@@ -351,12 +351,12 @@ function ComparisonResult({ extensionId, name, baseline, current, result }: { ex
     version: current,
     scanId: typeof to.scan_id === "string" ? to.scan_id : "",
   }).toString()) : null;
-  return <section className="comparisonResult productComparisonResult gr:bg-white gr:text-slate-900 gr:rounded-xl gr:p-5 gr:md:p-8" aria-labelledby="comparison-result-title">
+  return <section className={`comparisonResult productComparisonResult ${styles.result}`} aria-labelledby="comparison-result-title">
     <div className="comparisonResultHeader">
       <div><span className="compareStep">Comparison result</span><h2 id="comparison-result-title">{name}<span> / release delta</span></h2><p>Comparing {baseline} with {current}. This comparison does not record an approval.</p></div>
       <div className="comparisonNext">
         <Link className="textAction" href={`/extensions/${encodeURIComponent(extensionId)}/versions/${encodeURIComponent(current)}`}>Open {current} summary <ArrowRight /></Link>
-        {release ? <Link className="button buttonQuiet" href={monitorWorkspaceHref(release)}>Monitor this version</Link> : null}
+        {release ? <Link className={styles.monitorAction} href={monitorWorkspaceHref(release)}>Monitor this version</Link> : null}
       </div>
     </div>
     {!comparable ? <div className="comparisonUnavailable productComparisonUnavailable"><AlertTriangle /><div><strong>Not comparable yet</strong><p>{String(result.reason || "Both versions need a completed scan before you can compare them.")}</p></div></div> : null}
@@ -394,8 +394,8 @@ function ReleaseCard({ label, version, data, extensionId, current = false }: { l
   const notice = object(data.report_notice);
   const stateLabel = scanId ? assessmentLabel(data.assessment_state) : "";
   return <article className={`releaseCard ${current ? "isCurrent" : ""}`}><span>{label}</span><strong>{version}</strong><small>{historical ? "HISTORICAL " : ""}{decision.toUpperCase()}</small>
-    {stateLabel ? <p className="gr:text-sm gr:font-semibold gr:text-slate-800 gr:mt-2">{stateLabel}</p> : null}
-    {typeof notice.public_note === "string" && notice.public_note ? <p className="gr:text-sm gr:text-slate-800 gr:mt-1">{notice.public_note}</p> : null}
+    {stateLabel ? <p className="gr:text-sm gr:font-semibold gr:text-subtle gr:mt-2">{stateLabel}</p> : null}
+    {typeof notice.public_note === "string" && notice.public_note ? <p className="gr:text-sm gr:text-subtle gr:mt-1">{notice.public_note}</p> : null}
     <dl><div><dt>Coverage</dt><dd>{data.coverage_percent == null ? "—" : `${String(data.coverage_percent)}%`}</dd></div><div><dt>Findings</dt><dd>{data.findings == null ? "—" : String(data.findings)}</dd></div><div><dt>Files</dt><dd>{data.files == null ? "—" : String(data.files)}</dd></div></dl><Link href={href}>{scanId ? "Open scan report" : "Open version summary"} <ArrowRight aria-hidden="true" /></Link></article>;
 }
 
