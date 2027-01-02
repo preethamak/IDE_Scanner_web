@@ -55,3 +55,53 @@
   .requirements {grid-template-columns:minmax(0,1fr);gap:16px}
   .requirementSteps,.evidenceGrid {grid-template-columns:minmax(0,1fr)}
 }
+
+/* Comparison results belong to the same dark evidence desk as the selectors.
+   Adapt the legacy, shared comparison primitives locally; do not retheme
+   other product surfaces or alter the report evidence itself. */
+.result {
+  --product-paper:var(--ui-panel);
+  --product-ink:var(--ui-type);
+  --product-muted:var(--ui-secondary);
+  --product-faint:var(--ui-secondary);
+  --product-line:var(--ui-line);
+  --product-blue:var(--ui-accent);
+  --product-blue-soft:#1b3049;
+  --product-blue-wash:var(--ui-raised);
+  --product-coral:#ffad9f;
+  --product-coral-soft:#332522;
+  --product-yellow:var(--ui-review);
+  --product-yellow-soft:#32291d;
+  --product-green:var(--ui-pass);
+  background:var(--ui-panel);
+  color:var(--ui-type);
+  border:1px solid var(--ui-line);
+  border-top:1px solid var(--ui-line)!important;
+  border-radius:16px;
+  padding:clamp(16px,2.4vw,24px);
+  color-scheme:dark;
+  overflow-wrap:anywhere;
+}
+.result :global(.releaseCard.isCurrent) {background:var(--ui-raised);border-top-color:var(--ui-accent)}
+.result :global(.releaseCard) {min-width:0;border-radius:8px;padding:clamp(12px,2vw,21px)}
+.result :global(.releaseCard dl) {grid-template-columns:repeat(3,minmax(0,1fr))}
+.result :global(.releaseCard dl div) {min-width:0;padding:8px}
+.result :global(.releaseCard > small) {max-width:100%;width:fit-content}
+.result :global(.productComparisonUnavailable) {border-color:#725c3d!important;border-radius:8px}
+.result :global(.productComparisonUnavailable svg) {color:var(--ui-review)}
+.result :global(.deltaStrip) {grid-template-columns:repeat(4,minmax(0,1fr))}
+.result :global(.deltaColumns) {grid-template-columns:repeat(3,minmax(0,1fr))}
+.result :global(.delta),.result :global(.deltaGroup) {min-width:0}
+.result :global(.deltaGroup .textAction) {color:var(--ui-accent);padding:0 14px 14px;text-decoration:underline;text-underline-offset:3px}
+.monitorAction {
+  display:inline-flex;align-items:center;justify-content:center;
+  min-height:38px;padding:8px 14px;
+  border:1px solid var(--ui-line);border-radius:8px;
+  background:var(--ui-raised);color:var(--ui-type);
+  font:600 14px var(--sans);
+}
+.monitorAction:hover {border-color:var(--ui-accent);color:var(--ui-accent)}
+.result :is(a,button):focus-visible {outline:2px solid var(--ui-accent);outline-offset:3px}
+@media(max-width:760px) {
+  .result :global(.deltaStrip) {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
