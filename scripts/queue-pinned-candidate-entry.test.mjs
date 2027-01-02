@@ -8,10 +8,11 @@ import { buildCandidateManifest, encodeCandidateManifest, manifestDigest } from 
 
 const scannerBuild="a".repeat(40);
 const script=fileURLToPath(new URL("./queue-cloudflare-candidate-scans.mjs",import.meta.url));
-const now=()=>new Date().toISOString();
+const fixedNow="2027-01-02T12:00:00.000Z";
+const now=()=>fixedNow;
 const fresh=(id,rank=1)=>({extensionId:"fixture."+id,version:"1.0.0",rank,source:"marketplace"});
 const cached=(id,rank=1,registry="unknown")=>({extensionId:"fixture."+id,version:"1.0.0",rank,source:"d1-catalog",registry});
-function run({candidates=[fresh("one")],generatedAt=now(),offset=0,count=1,planning=false}={}) {
+function run({candidates=[fresh("one")],generatedAt=now(),offset=0,count=1,planning=false,crossMidnight=false}={}) {
   const dir=mkdtempSync(join(tmpdir(),"pinned-candidate-entry-"));
   try {
     const bin=join(dir,"bin");mkdirSync(bin);
@@ -35,21 +36,21 @@ function run({candidates=[fresh("one")],generatedAt=now(),offset=0,count=1,plann
     const selected=candidates.slice(offset,offset+count);
     // Only a test process; mock Marketplace discovery for prior-plan comparison.
     const preload=join(dir,"mock-fetch.mjs");
-    writeFileSync(preload,'globalThis.fetch=async()=>({ok:true,json:async()=>({results:[{extensions:[{publisher:{publisherName:"fixture"},extensionName:"one",versions:[{version:"1.1.0"}]}]}]})});');
+    writeFileSync(preload,'const RealDate=Date;let calls=0;globalThis.Date=class extends RealDate {constructor(...args){super(...(args.length?args:[process.env.FIXTURE_CROSS_MIDNIGHT==="true"&&calls++>0?"2027-01-03T00:00:00.000Z":process.env.FIXTURE_NOW]));}static now(){return RealDate.parse(process.env.FIXTURE_NOW);}};globalThis.fetch=async()=>({ok:true,json:async()=>({results:[{extensions:[{publisher:{publisherName:"fixture"},extensionName:"one",versions:[{version:"1.1.0"}]}]}]})});');
     const env={...process.env,PATH:bin+delimiter+process.env.PATH,SCANNER_BUILD:scannerBuild,
       SCAN_BATCH_LIMIT:String(count),COHORT_LIMIT:String(count),COHORT_OFFSET:String(offset),MARKETPLACE_PAGE_COUNT:"1",
       PUBLICATION_FRESH_SINCE:"",REQUIRE_ACTIVE_RELEASE:planning?"false":"true",CLOUDFLARE_SCAN_DATABASE:"fixture-db",
       CANDIDATE_MANIFEST_PATH:planning?"":manifest,CANDIDATE_MANIFEST_SHA256:planning?"":manifestDigest(content),
       CANDIDATE_PLAN_ONLY:planning?"true":"",CANDIDATE_PLAN_OUT:planning?plan:"",
       CANDIDATE_PREVIOUS_MANIFEST_PATH:planning?manifest:"",CANDIDATE_PREVIOUS_MANIFEST_SHA256:planning?manifestDigest(content):"",
-      FIXTURE_TRACE:trace,FIXTURE_WRITES:writes,FIXTURE_VERIFY:JSON.stringify(selected.map(x=>({extension_id:x.extensionId,version:x.version})))};
-    const child=spawnSync(process.execPath,planning?["--import",preload,script]:[script],{env,encoding:"utf8",timeout:10000});
+      FIXTURE_NOW:fixedNow,FIXTURE_CROSS_MIDNIGHT:String(crossMidnight),FIXTURE_TRACE:trace,FIXTURE_WRITES:writes,FIXTURE_VERIFY:JSON.stringify(selected.map(x=>({extension_id:x.extensionId,version:x.version})))};
+    const child=spawnSync(process.execPath,["--import",preload,script],{env,encoding:"utf8",timeout:10000});
     const read=path=>{try{return readFileSync(path,"utf8");}catch{return "";}};
     return {status:child.status,stdout:child.stdout,stderr:child.stderr,trace:read(trace),writes:read(writes),plan:read(plan)};
   }finally{rmSync(dir,{recursive:true,force:true});}
 }
 it("rejects previous-day, future and malformed pinned metadata before any D1 call",()=>{
-  const previous=new Date(Date.now()-24*60*60*1000).toISOString(), future=new Date(Date.now()+3600000).toISOString();
+  const previous=new Date(Date.parse(fixedNow)-24*60*60*1000).toISOString(), future=new Date(Date.parse(fixedNow)+3600000).toISOString();
   for(const generatedAt of [previous,future,"invalid",now().replace(".000Z","Z").replace(/\.\d{3}Z$/,"Z")]){
     const r=run({generatedAt});expect(r.status).toBe(1);expect(r.stderr).toContain("freshly observed");expect(r.trace).toBe("");expect(r.writes).toBe("");expect(r.stdout).not.toContain("next_candidate_offset");
   }
@@ -71,7 +72,14 @@ it("out-of-range pinned window fails before D1 reads rather than silently advanc
   const r=run({candidates:[fresh("one")],offset:1});expect(r.status).toBe(1);expect(r.stderr).toContain("no jobs were written");expect(r.trace).toBe("");expect(r.writes).toBe("");
 });
 it("historical previous manifest remains usable only for read-only release comparison",()=>{
-  const r=run({generatedAt:new Date(Date.now()-7*24*60*60*1000).toISOString(),planning:true});
+  const r=run({generatedAt:new Date(Date.parse(fixedNow)-7*24*60*60*1000).toISOString(),planning:true});
   expect(r.status).toBe(0);expect(r.writes).toBe("");expect(r.trace.trim().split("\n")).toHaveLength(1);
   const plan=JSON.parse(r.plan);expect(plan.candidates[0].version).toBe("1.1.0");expect(plan.candidates[0].change).toBe("version-changed");
+});
+
+it("rechecks the same pinned window after the active release gate crosses UTC midnight",()=>{
+  const r=run({crossMidnight:true});
+  expect(r.status).toBe(1);expect(r.stderr).toContain("freshly observed");expect(r.writes).toBe("");
+  expect(r.trace.trim().split("\n")).toHaveLength(1);
+  expect(r.stdout).not.toContain("next_candidate_offset");
 });
