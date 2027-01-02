@@ -2,6 +2,8 @@ import type { ReportNotice } from "@/lib/admin/reportNotices";
 import ReportNoticeBanner from "@/app/ReportNoticeBanner";
 import { cache } from "react";
 import type { Metadata } from "next";
+import Link from "next/link";
+import ui from "@/app/extensions/release.module.css";
 import { headers } from "next/headers";
 import { requestScanEvidence } from "@/lib/requestScanEvidence";
 import { notFound, redirect } from "next/navigation";
@@ -80,6 +82,11 @@ export default async function ImmutableScanPage({
             unsupported outcome. It has not been presented as a security
             decision.
           </p>
+          <p>Do not use this report as approval to install or update the extension. You can return to the summary for this exact release to review its available evidence.</p>
+          <Link className={ui.secondary} prefetch={false}
+            href={`/extensions/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`}>
+            Return to release summary
+          </Link>
         </section>
       </main>
     );
