@@ -1,6 +1,7 @@
 import { createPostgresClient } from "../lib/postgresDb.ts";
 import { isConcreteVersion } from "../lib/marketplaceVersion.ts";
 import { defaultMarketplacePageCount } from "./marketplace-pagination.mjs";
+import { readInitialCatalogRelease } from "./catalog-initial-read.mjs";
 
 const gallery = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery?api-version=7.2-preview.1";
 const MARKETPLACE_RETRIES = 4;
@@ -23,12 +24,7 @@ const refreshStartedAt = new Date().toISOString();
 const scannerBuild = process.env.SCANNER_BUILD_SHA || await currentScannerBuild();
 const chunks = (items, size = 60) => Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
 const bulkScanRequested = String(process.env.CATALOG_BULK_SCAN_ENABLED || "").trim().toLowerCase() === "true";
-const activeRelease = await db.from("scan_publication_releases")
-  .select("id,scanner_build,accuracy_gate_corpus_id,accuracy_gate_corpus_version,accuracy_gate_sha256")
-  .eq("active", true)
-  .limit(1)
-  .maybeSingle();
-if (activeRelease.error) throw activeRelease.error;
+const activeRelease = await readInitialCatalogRelease(db);
 const bulkCatalogReady = bulkScanRequested
   && Boolean(activeRelease.data?.id)
   && String(activeRelease.data?.scanner_build || "").toLowerCase() === scannerBuild.toLowerCase()
