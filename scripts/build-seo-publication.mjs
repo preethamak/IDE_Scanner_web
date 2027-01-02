@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { compactRegistryPublicationHeader } from "../lib/registryPublicationHeader.mjs";
-import { SEO_PAGE_SIZE, SEO_MAX_PAGES, SEO_MAX_BYTES, SEO_INDEX_KEY, seoPageKey, validSeoEntry, isIndexablePublicScan } from "../lib/seoPublication.mjs";
+import { SEO_PAGE_SIZE, SEO_MAX_PAGES, SEO_MAX_BYTES, SEO_INDEX_KEY, seoPageKey, validSeoEntry, hasIndexableCoverage, isIndexablePublicScan } from "../lib/seoPublication.mjs";
 
 const digest = (payload) => createHash("sha256").update(payload).digest("hex");
 
@@ -23,7 +23,7 @@ export function buildSeoPublicationSections(snapshot) {
   const entries = new Map();
   for (const item of snapshot.inventory?.items || []) {
     if (!item || !["allow", "review", "block"].includes(item.decision) || item.public_outcome === "incomplete"
-      || item.assessment_current === false || item.coverage_percent !== 100) continue;
+      || item.assessment_current === false || !hasIndexableCoverage(item)) continue;
     const id = String(item.extension_id || "");
     const c = catalog.get(id.toLowerCase());
     const product = products.get(id.toLowerCase());
