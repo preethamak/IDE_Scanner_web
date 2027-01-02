@@ -56,6 +56,10 @@ export function createSqliteDurableArchiveFixture(options = {}) {
         metrics.rpcRequests++;
         return archive.readReportObject(key);
       },
+      async stageExactReportObject(key,body) {
+        metrics.rpcRequests++;
+        return archive.stageExactReportObject(key,body);
+      },
       async putReportObject(key, body) {
         metrics.rpcRequests++;
         return archive.putReportObject(key, body);
