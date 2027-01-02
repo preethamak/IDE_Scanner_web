@@ -2,7 +2,10 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { FREE_CEILINGS, reviewPilotBudget, runPilotBudgetCli } from "./pilot-budget-review.mjs";
+import { FREE_CEILINGS, reviewPilotBudget, reviewFreshWaveCapacity, runPilotBudgetCli } from "./pilot-budget-review.mjs";
+
+import { planDistinctBackfillWave } from "./pilot-backfill-wave.mjs";
+import { buildCandidateManifest, encodeCandidateManifest, manifestDigest } from "../candidate-manifest.mjs";
 
 const meter = (doRequests, rowsRead, rowsWritten, durationMilliGbSeconds, workerRequests, storageBytes) =>
   ({ doRequests, rowsRead, rowsWritten, durationMilliGbSeconds, workerRequests, storageBytes });
@@ -198,4 +201,107 @@ test("offline CLI consumes JSON from stdin and exits nonzero on unknown evidence
   const large = run("x".repeat(128 * 1024 + 1));
   assert.equal(large.status, 1, large.stderr);
   assert.equal(JSON.parse(large.stdout).reason, "oversize-evidence");
+});
+
+function waveFixture() {
+  const pilotEvidence=fixture(), snapshot=structuredClone(pilotEvidence.remaining90.after);
+  snapshot.at="2026-12-30T09:45:00.000Z";
+  const observation={snapshot,scopeVerified:true,quotasVerified:true,allCountersIncludeFailures:true,
+    pilotSourceCommit:pilotEvidence.pilotSourceCommit,manifestSha256:pilotEvidence.manifestSha256,
+    quotas:{...pilotEvidence.quotas},remainingBaseline:{...pilotEvidence.remainingBaseline},reserve:{...pilotEvidence.reserve},
+    pilotScopeSha256:"e".repeat(64),archiveScopeVerified:true,archiveAsOf:snapshot.at,archiveScopeSha256:"d".repeat(64),archiveStorageMeterBytes:0,archiveCpu:{asOf:snapshot.at,from:"2026-12-30T09:40:00.000Z",archiveScopeSha256:"d".repeat(64),unsampled:true,allCountersIncludeFailures:true,samples:100,failures:0,p95Ms:3,maxMs:5},
+    archiveShards:Array.from({length:16},(_,i)=>({name:"report-archive-v1-"+i.toString(16),payloadBytes:900000,physicalBytes:1000000,objectCount:31}))};
+  const users=["previous","new","covered","cached","another"].map((id,rank)=>({extensionId:"fixture."+id,version:"1.1.0",rank,source:rank===3?"d1-catalog":"marketplace",registry:"vs-marketplace"}));
+  const scannerBuild="c".repeat(40), manifestContent=encodeCandidateManifest(buildCandidateManifest({scannerBuild,candidates:users,observedAt:snapshot.at}));
+  const manifestSha256=manifestDigest(manifestContent);
+  const inventory={scopeVerified:true,asOf:snapshot.at,archiveScopeSha256:observation.archiveScopeSha256,manifestSha256,releases:[
+    {extensionId:"fixture.previous",registry:"vs-marketplace",version:"1.0.0",scannerBuild},
+    {extensionId:"fixture.covered",registry:"vs-marketplace",version:"1.1.0",scannerBuild}]};
+  return {pilotEvidence,observation,now:"2026-12-30T09:46:00.000Z",manifestContent,manifestSha256,scannerBuild,inventory};
+}
+test("fresh review reuses sealed pilot slope, includes conservative archive caps and chooses distinct uncovered IDs first",()=>{
+  const q=waveFixture(), capacity=reviewFreshWaveCapacity(q.pilotEvidence,q.observation,q.now);
+  assert.equal(capacity.status,"review-only");
+  assert.equal(capacity.maximum,Math.floor((160000000-900000)/240000));
+  assert.equal(capacity.dimensions.doRequests.unitsPerReport,28);
+  assert.equal(capacity.dimensions.rowsWritten.unitsPerReport,41);
+  const wave=planDistinctBackfillWave(q);
+  assert.equal(wave.status,"review-only");
+  assert.deepEqual(wave.selected.map(x=>[x.extensionId,x.reason]),[["fixture.new","distinct-id"],["fixture.another","distinct-id"],["fixture.previous","release-refresh"]]);
+  assert.equal(wave.alreadyCovered,1);assert.equal(wave.withheld,1);
+  assert.equal(wave.activationAuthorized,false);assert.equal(wave.currentHeadroomVerified,false);
+  assert.equal(wave.exactArtifactAdmissionRequired,true);
+});
+test("no positive wave without separately completed 10+90 and fresh scoped evidence",()=>{
+  for(const mutate of [q=>delete q.pilotEvidence.remaining90,q=>q.observation.snapshot.settled=false,q=>q.observation.scopeVerified=false,
+    q=>q.observation.snapshot.at="2026-12-30T09:39:00.000Z",q=>q.now="2026-12-30T10:01:00.000Z",
+    q=>q.observation.archiveScopeVerified=false,q=>q.observation.archiveAsOf="2026-12-30T09:44:00.000Z",q=>q.observation.archiveShards.pop(),q=>q.observation.archiveShards[0].name="wrong",
+    q=>q.observation.archiveShards[0].payloadBytes=1000001,q=>delete q.observation.remainingBaseline.rowsRead,
+    q=>q.pilotEvidence.remaining90.cpu.p95Ms=9,q=>delete q.observation.archiveCpu,q=>q.observation.archiveCpu.p95Ms=8,q=>q.observation.archiveCpu.samples=0,q=>q.observation.snapshot.namespace.rowsRead++]) {
+    const q=waveFixture();mutate(q);const r=planDistinctBackfillWave(q);
+    assert.equal(r.status,"blocked");assert.deepEqual(r.selected,[]);assert.equal(r.activationAuthorized,false);
+  }
+});
+test("fresh UTC reset allows review only with idle sealed pilot, not stale daily meters",()=>{
+  const q=waveFixture(),s=q.observation.snapshot;
+  s.at="2026-12-31T00:05:00.000Z";q.now="2026-12-31T00:06:00.000Z";q.inventory.asOf=s.at;q.observation.archiveAsOf=s.at;q.observation.archiveCpu.asOf=s.at;q.observation.archiveCpu.from="2026-12-31T00:01:00.000Z";
+  for(const key of Object.keys(s.namespace))if(key!=="storageBytes")s.namespace[key]=0;
+  for(const key of Object.keys(s.account))if(key!=="storageBytes")s.account[key]=0;
+  s.workerRequests=0;
+  assert.equal(planDistinctBackfillWave(q).status,"blocked"); // previous-day pinned metadata
+  const refreshed=JSON.parse(q.manifestContent);refreshed.generated_at=s.at;
+  q.manifestContent=encodeCandidateManifest(refreshed);q.manifestSha256=manifestDigest(q.manifestContent);q.inventory.manifestSha256=q.manifestSha256;
+  assert.equal(planDistinctBackfillWave(q).status,"review-only");
+  s.namespace.rowsRead=1;s.account.rowsRead=1;
+  assert.equal(planDistinctBackfillWave(q).status,"blocked");
+});
+test("every budget dimension can independently stop and exact release inventory remains pinned",()=>{
+  for(const key of ["doRequests","rowsRead","rowsWritten","durationMilliGbSeconds","workerRequests","storageBytes"]){
+    const q=waveFixture();q.observation.remainingBaseline[key]=q.observation.quotas[key]-q.observation.reserve[key];
+    assert.equal(planDistinctBackfillWave(q).status,"blocked");
+  }
+  for(const mutate of [q=>q.manifestSha256="0".repeat(64),q=>q.inventory.scopeVerified=false,q=>q.inventory.releases.push(q.inventory.releases[0]),q=>q.inventory.asOf="2026-12-30T09:44:00.000Z"]){
+    const q=waveFixture();mutate(q);assert.equal(planDistinctBackfillWave(q).status,"blocked");
+  }
+});
+test("strict wave ceiling cannot be bypassed with more eligible identities",()=>{
+  const q=waveFixture(), candidates=Array.from({length:10000},(_,rank)=>({extensionId:"fixture.scale-"+rank,version:"1.0.0",source:"marketplace",rank}));
+  q.manifestContent=encodeCandidateManifest(buildCandidateManifest({scannerBuild:q.scannerBuild,candidates,observedAt:q.observation.snapshot.at}));
+  q.manifestSha256=manifestDigest(q.manifestContent);q.inventory.manifestSha256=q.manifestSha256;q.inventory.releases=[];
+  const result=planDistinctBackfillWave(q);
+  assert.equal(result.selected.length,result.maximum);
+  assert.equal(result.eligibleRemaining,10000-result.maximum);
+  assert.equal(new Set(result.selected.map(x=>x.extensionId)).size,result.maximum);
+});
+
+test("separate target meter cannot consume pilot scope or hide physical storage",()=>{
+  const q=waveFixture(), o=q.observation;
+  const r=reviewFreshWaveCapacity(q.pilotEvidence,o,q.now);
+  const original=reviewPilotBudget(q.pilotEvidence).dimensions.storageBytes.used;
+  assert.equal(r.dimensions.storageBytes.used,original+16000000);
+  o.archiveScopeSha256=o.pilotScopeSha256;
+  assert.equal(planDistinctBackfillWave(q).status,"blocked");
+  o.archiveScopeSha256="d".repeat(64);q.inventory.archiveScopeSha256="f".repeat(64);
+  assert.equal(planDistinctBackfillWave(q).status,"blocked");
+});
+test("target shard logical object and physical reserve can block all new waves",()=>{
+  for(const mutate of [s=>s.objectCount=8000,s=>{s.payloadBytes=160000000;s.physicalBytes=160000000;},s=>s.physicalBytes=200000000]){
+    const q=waveFixture();mutate(q.observation.archiveShards[0]);
+    const capacity=reviewFreshWaveCapacity(q.pilotEvidence,q.observation,q.now);
+    assert.equal(capacity.status,"review-only");assert.equal(capacity.maximum,0);
+    assert.equal(planDistinctBackfillWave(q).status,"blocked");
+  }
+});
+
+test("logical ID already represented by another registry is provider refresh, never a new distinct extension",()=>{
+  const q=waveFixture();q.inventory.releases.push({extensionId:"Fixture.New",registry:"openvsx",version:"1.1.0",scannerBuild:q.scannerBuild});
+  const result=planDistinctBackfillWave(q);
+  assert.deepEqual(result.selected.map(x=>[x.extensionId,x.reason]),[["fixture.another","distinct-id"],["fixture.previous","release-refresh"],["fixture.new","provider-refresh"]]);
+});
+test("pinned candidate metadata must be valid, not future and on the fresh UTC day",()=>{
+  for(const generated_at of ["bad","2026-12-29T23:59:59.000Z","2026-12-30T09:45:01.000Z","2026-12-30T09:44:00Z"]) {
+    const q=waveFixture(), manifest=JSON.parse(q.manifestContent);manifest.generated_at=generated_at;
+    q.manifestContent=encodeCandidateManifest(manifest);q.manifestSha256=manifestDigest(q.manifestContent);q.inventory.manifestSha256=q.manifestSha256;
+    const result=planDistinctBackfillWave(q);assert.equal(result.reason,"stale-or-invalid-candidate-manifest");
+  }
 });
