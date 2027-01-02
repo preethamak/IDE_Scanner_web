@@ -203,6 +203,85 @@ export function reviewPilotBudget(input) {
   }
 }
 
+// Fresh, read-only wave review. Reuse the exact existing phase validation and
+// meter arithmetic; a historical phase result never becomes authorization.
+export function reviewFreshWaveCapacity(input, observation, now) {
+  const blocked = reason => ({ status:"blocked", reason, maximum:0, activationAuthorized:false, currentHeadroomVerified:false });
+  try {
+    const model=reviewPilotBudget(input);
+    if(model.status!=="two-phase-model") return blocked("complete-sealed-pilot-required");
+    check(object(observation) && observation.scopeVerified===true && observation.quotasVerified===true &&
+      observation.allCountersIncludeFailures===true && observation.pilotSourceCommit===input.pilotSourceCommit &&
+      observation.manifestSha256===input.manifestSha256,"fresh-scope-unverified");
+    const current=checkedSnapshot(observation.snapshot), previous=checkedSnapshot(input.remaining90.after);
+    const nowMs=typeof now==="string"?Date.parse(now):NaN;
+    check(Number.isFinite(nowMs)&&new Date(nowMs).toISOString()===now && current.day===now.slice(0,10) &&
+      current.ms<=nowMs && nowMs-current.ms<=15*60*1000 && current.ms>previous.ms,"stale-or-invalid-fresh-snapshot");
+    // The sealed pilot must remain idle, including across a UTC reset.
+    check(current.controlBytes===previous.controlBytes && current.shards.every((b,i)=>b===previous.shards[i]) &&
+      current.namespace.storageBytes===previous.namespace.storageBytes,"sealed-pilot-storage-changed");
+    if(current.day===previous.day) {
+      const gap=delta(current,previous);
+      check(DO_KEYS.every(k=>gap.namespace[k]===0)&&gap.workerRequests===0,"sealed-pilot-activity");
+    } else {
+      check(DO_KEYS.filter(k=>k!=="storageBytes").every(k=>current.namespace[k]===0)&&current.workerRequests===0,"sealed-pilot-activity");
+    }
+    const keys=Object.keys(FREE_CEILINGS), quotas=checkedMeters(observation.quotas,keys,"invalid-quota-budget",1);
+    check(keys.every(k=>quotas[k]<=input.quotas[k]&&quotas[k]<=FREE_CEILINGS[k]),"quota-above-verified-ceiling");
+    const baseline=checkedMeters(observation.remainingBaseline,keys,"missing-remaining-baseline");
+    const reserve=checkedMeters(observation.reserve,keys,"missing-positive-reserve",1);
+    check(keys.every(k=>baseline[k]<=quotas[k]&&reserve[k]<=quotas[k]&&reserve[k]>=Math.ceil(quotas[k]/5)),"invalid-baseline-or-reserve");
+    // Local #264/#265 results do not certify provider metering. Retain the
+    // larger hosted-pilot slope and conservative local observed floors.
+    // 1% exact retry, 10% revisions plus unchanged previews; no assumption
+    // of candidate single-RPC savings. Ceil every rate and charge 20% extra
+    // to the measured per-report slope for churn/tails.
+    const floors={doRequests:22,rowsRead:27,rowsWritten:11,storageBytes:172839,workerRequests:1,durationMilliGbSeconds:1};
+    const rates=Object.fromEntries(METER_KEYS.map(k=>[k,Math.max(floors[k],Math.ceil(model.dimensions[k].unitsPerReport*1.2))]));
+    const dims=headroom(current,quotas,baseline,reserve,rates);
+    // Repository adapter caps are smaller than hosted quota; require exact
+    // current per-shard logical bytes and counts too. Pessimistically charge
+    // every projected object and byte to the fullest shard for each dim.
+    // Separate target archive is not the sealed 10+90 pilot. Its complete
+    // current same-cutoff meters must be attested independently.
+    check(observation.archiveScopeVerified===true&&observation.archiveAsOf===current.at&&
+      typeof observation.archiveScopeSha256==="string"&&/^[a-f0-9]{64}$/.test(observation.archiveScopeSha256)&&
+      typeof observation.pilotScopeSha256==="string"&&/^[a-f0-9]{64}$/.test(observation.pilotScopeSha256)&&
+      observation.archiveScopeSha256!==observation.pilotScopeSha256&&whole(observation.archiveStorageMeterBytes)&&
+      observation.archiveStorageMeterBytes<=current.account.storageBytes-current.namespace.storageBytes,
+      "target-archive-scope-unverified");
+    const cpu=observation.archiveCpu, cpuStart=typeof cpu?.from==="string"?Date.parse(cpu.from):NaN;
+    check(object(cpu)&&cpu.asOf===current.at&&Number.isFinite(cpuStart)&&new Date(cpuStart).toISOString()===cpu.from&&cpuStart<current.ms&&current.ms-cpuStart<=30*60*1000&&cpu.archiveScopeSha256===observation.archiveScopeSha256&&
+      cpu.unsampled===true&&cpu.allCountersIncludeFailures===true&&positive(cpu.samples)&&cpu.failures===0&&
+      Number.isFinite(cpu.p95Ms)&&cpu.p95Ms>=0&&cpu.p95Ms<8&&Number.isFinite(cpu.maxMs)&&cpu.maxMs>=cpu.p95Ms&&cpu.maxMs<10,
+      "target-cpu-observation-unverified");
+    check(Array.isArray(observation.archiveShards)&&observation.archiveShards.length===16&&observation.archiveShards.every((s,i)=>object(s)&&s.name==="report-archive-v1-"+i.toString(16)&&whole(s.payloadBytes)&&whole(s.physicalBytes)&&whole(s.objectCount)&&(s.objectCount===0)===(s.payloadBytes===0)&&s.payloadBytes<=s.physicalBytes), "missing-archive-ledger");
+    const maxPayload=Math.max(...observation.archiveShards.map(s=>s.payloadBytes));
+    const maxCount=Math.max(...observation.archiveShards.map(s=>s.objectCount));
+    const maxPhysical=Math.max(...observation.archiveShards.map(s=>s.physicalBytes));
+    const targetPhysical=observation.archiveShards.reduce((n,s)=>n+s.physicalBytes,0);
+    check(maxPayload<=200000000&&maxCount<=10000&&maxPhysical<=250000000&&whole(targetPhysical),"archive-ledger-inconsistent");
+    // Provider account meter may lag physical target pages; add any gap
+    // beyond the separately verified target meter to the pilot-adjusted total.
+    dims.storageBytes.used+=Math.max(0,targetPhysical-observation.archiveStorageMeterBytes);
+    dims.storageBytes.remaining=Math.max(0,quotas.storageBytes-dims.storageBytes.used-baseline.storageBytes-reserve.storageBytes);
+    dims.storageBytes.reports=Math.floor(dims.storageBytes.remaining/rates.storageBytes);
+    dims.shardBytes.used=Math.max(dims.shardBytes.used,maxPhysical);
+    dims.shardBytes.remaining=Math.max(0,quotas.shardBytes-dims.shardBytes.used-baseline.shardBytes-reserve.shardBytes);
+    dims.shardBytes.reports=Math.floor(dims.shardBytes.remaining/rates.storageBytes);
+    const dimension=(used,cap,unitsPerReport)=>{const remaining=Math.max(0,cap-used-Math.ceil(cap/5));return{used,remaining,unitsPerReport,reports:Math.floor(remaining/unitsPerReport)};};
+    dims.archivePayload=dimension(maxPayload,200000000,rates.storageBytes);
+    dims.archivePhysical=dimension(maxPhysical,250000000,rates.storageBytes);
+    // Six objects per ID reserves one new object beyond five original; it
+    // is not a worst-case guarantee if all previews change.
+    dims.archiveObjects=dimension(maxCount,10000,6);
+    const maximum=bound(dims,1000);
+    return { status:"review-only", asOf:current.at, utcQuotaDay:current.day,
+      maximum, dimensions:dims, limitingDimensions:[...Object.keys(dims).filter(k=>dims[k].reports===maximum),...(maximum===1000?["initial_wave_cap"]:[])], activationAuthorized:false,currentHeadroomVerified:false,archiveScopeSha256:observation.archiveScopeSha256,
+      hostedSingleRpcSavingsAssumed:false };
+  } catch(error) { return blocked(error instanceof Error&&/^[a-z0-9-]+$/.test(error.message)?error.message:"invalid-evidence"); }
+}
+
 export function runPilotBudgetCli(raw) {
   try {
     if (Buffer.byteLength(raw, "utf8") > 128 * 1024) return zero("oversize-evidence");
