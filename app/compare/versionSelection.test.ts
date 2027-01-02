@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseBaselineVersion, chooseEvidenceBaseline, reportedEvidence } from "./versionSelection";
+import { chooseBaselineVersion, chooseEvidenceBaseline, hasListedEvidencePair, reportedEvidence } from "./versionSelection";
 
 const versions = (...values: string[]) => values.map((version) => ({ version }));
 
@@ -64,5 +64,24 @@ describe("comparison evidence selection", () => {
     expect(reportedEvidence({ scan_state: "complete", latest_scan_id: listedScan }, otherScan)).toMatchObject({ kind: "pinned", scanId: otherScan });
     expect(reportedEvidence({ scan_state: "not_scanned" }, otherScan)).toMatchObject({ kind: "pinned", scanId: otherScan });
     expect(reportedEvidence({ scan_state: "complete", latest_scan_id: listedScan }, "wrong-id")).toEqual({ kind: "pinned", label: "Requested scan · verification required" });
+  });
+});
+
+describe("profile comparison availability", () => {
+  const baselineScan = "1f487965-936e-458a-ba26-0b5e74366646";
+  const completed = (version: string, latest_scan_id: string) => ({ version, latest_scan_id, scan_state: "complete" });
+  it("requires two different releases and two different valid completed scan IDs", () => {
+    const target = completed("2.0.0", listedScan);
+    expect(hasListedEvidencePair([target, completed("1.0.0", baselineScan)], "2.0.0", listedScan)).toBe(true);
+    for (const alternative of [target, completed("2.0.0", baselineScan), completed("1.0.0", listedScan.toUpperCase()), completed("1.0.0", "bad-id"), completed("latest", baselineScan), { ...completed("1.0.0", baselineScan), scan_state: "incomplete" }]) {
+      expect(hasListedEvidencePair([target, alternative], "2.0.0", listedScan)).toBe(false);
+    }
+    expect(hasListedEvidencePair([target], "2.0.0", listedScan)).toBe(false);
+  });
+  it("requires the profile target scan to match its listed exact release", () => {
+    const pair = [completed("2.0.0", listedScan), completed("1.0.0", baselineScan)];
+    expect(hasListedEvidencePair(pair, "2.0.0", baselineScan)).toBe(false);
+    expect(hasListedEvidencePair(pair, "2.0.0", undefined)).toBe(false);
+    expect(hasListedEvidencePair(pair, "3.0.0", listedScan)).toBe(false);
   });
 });

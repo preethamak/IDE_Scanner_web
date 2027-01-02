@@ -56,6 +56,19 @@ const openVsxSummary = { ...brokenSummary, extension_id: openVsxId, registry: "o
 const exactMonitorId = "e2e.marketplace-monitor-profile";
 const exactMonitorExtension = { ...openVsxExtension, id: exactMonitorId, name: "marketplace-monitor-profile", display_name: "Marketplace Monitor Fixture", registry: "vs-marketplace" };
 const exactMonitorSummary = { ...openVsxSummary, extension_id: exactMonitorId, registry: "vs-marketplace", scan_id: "22222222-2222-4222-8222-222222222222", artifact_identity: { registry: "vs-marketplace", extension_id: exactMonitorId, version: "1.0.0" } };
+// Local-only two-release public metadata fixture. Real snapshot rows remain unchanged;
+// this exercises the profile's affordance without constructing a comparison result.
+const profilePairId = "e2e.profile-comparison-pair";
+const profilePairExtension = { ...exactMonitorExtension, id: profilePairId, name: "profile-comparison-pair", display_name: "Comparison Pair Metadata Fixture", latest_version: "2.0.0" };
+const profilePairRows = ["1.0.0", "2.0.0"].map((version, index) => ({
+  ...exactMonitorSummary,
+  extension_id: profilePairId, version,
+  scan_id: index ? "44444444-4444-4444-8444-444444444444" : "33333333-3333-4333-8333-333333333333",
+  artifact_identity: { registry: "vs-marketplace", extension_id: profilePairId, version },
+  artifact_sha256: String(index + 3).repeat(64),
+  decision: "review", public_outcome: "review", required_providers_complete: true,
+}));
+const profilePairVersions = profilePairRows.map(row => ({ version: row.version, registry: "vs-marketplace", is_latest: row.version === "2.0.0" }));
 const fixtureBody = JSON.stringify(fixture);
 createServer((request, response) => {
   if (request.url === "/health") { response.writeHead(200); response.end("ready"); return; }
@@ -68,7 +81,7 @@ createServer((request, response) => {
   }
   if (request.url === "/summary.json") {
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ inventory: { ...inventory, items: [...inventory.items, brokenSummary, openVsxSummary, exactMonitorSummary] }, catalog: [...catalog, guest, brokenExtension, openVsxExtension, exactMonitorExtension].map(item => ({ ...item, latest_scan: null })) }));
+    response.end(JSON.stringify({ inventory: { ...inventory, items: [...inventory.items, brokenSummary, openVsxSummary, exactMonitorSummary, ...profilePairRows] }, catalog: [...catalog, guest, brokenExtension, openVsxExtension, exactMonitorExtension, profilePairExtension].map(item => ({ ...item, latest_scan: null })), versionsByExtension: { [profilePairId]: profilePairVersions } }));
     return;
   }
   if (request.method !== "GET" || request.url !== "/registry-snapshot.json") { response.writeHead(404); response.end(); return; }
