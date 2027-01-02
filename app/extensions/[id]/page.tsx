@@ -121,7 +121,8 @@ export default async function ExtensionPage({ params }: { params: Promise<{ id: 
               Compare releases
             </Link>
             <WatchExtension extensionId={product.extension.id} version={version}
-              scanId={scan?.id ? String(scan.id) : undefined} registry={product.extension.registry} />
+              scanId={scan?.id ? String(scan.id) : undefined} registry={product.extension.registry}
+              scanRegistry={registry} scanVersion={typeof scan?.version === "string" ? scan.version : undefined} />
           </div>
         </div>
         <section id="overview" className={ui.decision} data-state={decision}>

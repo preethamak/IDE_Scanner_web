@@ -106,7 +106,7 @@ for (const width of [360, 1366]) {
 
 test("profile monitoring pins the exact release through sign-in without writing to a team", async ({ page, request }) => {
   const data = await (await request.get("http://127.0.0.1:8766/summary.json")).json();
-  const extension = data.catalog.find((item: { id: string }) => item.id === "GitHub.copilot");
+  const extension = data.catalog.find((item: { id: string }) => item.id === "e2e.marketplace-monitor-profile");
   const published = data.inventory.items.find((item: { extension_id: string; version: string }) => item.extension_id === extension.id && item.version === extension.latest_version);
   const target = `/workspace?${new URLSearchParams({ intent: "monitor", extension: extension.id, version: published.version, scanId: published.scan_id })}`;
   const teamWrites: string[] = [];
@@ -114,7 +114,7 @@ test("profile monitoring pins the exact release through sign-in without writing 
     if (route.request().method() !== "GET") teamWrites.push(route.request().url());
     return route.fulfill({ json: {}, status: 403 });
   });
-  await page.goto(profile);
+  await page.goto("/extensions/e2e.marketplace-monitor-profile");
   const action = page.getByRole("link", { name: "Choose workspace to monitor this release" });
   await expect(action).toHaveAttribute("href", target);
   await action.click();
@@ -130,6 +130,7 @@ test("profile monitoring pins the exact release through sign-in without writing 
 
 for (const [id, label, target] of [
   ["e2e.guest-scan", "Choose a release to watch", "/monitor?extension=e2e.guest-scan"],
+  ["GitHub.copilot", "Choose a release to watch", "/monitor?extension=GitHub.copilot"],
   ["e2e.openvsx-profile", "Manage workspace watches", "/monitor"],
 ] as const) {
   test(`${id} reaches monitoring without an inferred exact baseline`, async ({ page }) => {
@@ -164,7 +165,7 @@ test("signed-in profile opens the selected report in a workspace before a team m
     }
     return route.fulfill({ status: 404, json: {} });
   });
-  await page.goto(profile);
+  await page.goto("/extensions/e2e.marketplace-monitor-profile");
   const action = page.getByRole("link", { name: "Choose workspace to monitor this release" });
   const target = (await action.getAttribute("href"))!;
   const pin = new URL(target, "http://localhost").searchParams;

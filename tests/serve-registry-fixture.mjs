@@ -51,6 +51,11 @@ const brokenSummary = { ...inventory.items.find(item => item.extension_id === "G
 const openVsxId = "e2e.openvsx-profile";
 const openVsxExtension = { ...brokenExtension, id: openVsxId, name: "openvsx-profile", display_name: "Open VSX Profile Fixture", latest_version: "1.0.0", registry: "openvsx" };
 const openVsxSummary = { ...brokenSummary, extension_id: openVsxId, registry: "openvsx", scan_id: "11111111-1111-4111-8111-111111111111", artifact_identity: { registry: "openvsx" } };
+// Explicit registry identity is required for exact profile monitor intent.
+// The real compact snapshot lacks this evidence, so use a local-only fixture.
+const exactMonitorId = "e2e.marketplace-monitor-profile";
+const exactMonitorExtension = { ...openVsxExtension, id: exactMonitorId, name: "marketplace-monitor-profile", display_name: "Marketplace Monitor Fixture", registry: "vs-marketplace" };
+const exactMonitorSummary = { ...openVsxSummary, extension_id: exactMonitorId, registry: "vs-marketplace", scan_id: "22222222-2222-4222-8222-222222222222", artifact_identity: { registry: "vs-marketplace", extension_id: exactMonitorId, version: "1.0.0" } };
 const fixtureBody = JSON.stringify(fixture);
 createServer((request, response) => {
   if (request.url === "/health") { response.writeHead(200); response.end("ready"); return; }
@@ -63,7 +68,7 @@ createServer((request, response) => {
   }
   if (request.url === "/summary.json") {
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ inventory: { ...inventory, items: [...inventory.items, brokenSummary, openVsxSummary] }, catalog: [...catalog, guest, brokenExtension, openVsxExtension].map(item => ({ ...item, latest_scan: null })) }));
+    response.end(JSON.stringify({ inventory: { ...inventory, items: [...inventory.items, brokenSummary, openVsxSummary, exactMonitorSummary] }, catalog: [...catalog, guest, brokenExtension, openVsxExtension, exactMonitorExtension].map(item => ({ ...item, latest_scan: null })) }));
     return;
   }
   if (request.method !== "GET" || request.url !== "/registry-snapshot.json") { response.writeHead(404); response.end(); return; }
