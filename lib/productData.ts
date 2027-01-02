@@ -346,7 +346,7 @@ type PublicExtensionMetadata = { catalog: Record<string, unknown> | null; items:
 
 // ISR must never read report bundles, snapshot products or owner-scoped rows.
 export async function getPublicVersionSummary(id: string, requested?: string) {
-  const fixture: { catalog: Record<string, unknown>[]; inventory: PublicInventory } | null =
+  const fixture: { catalog: Record<string, unknown>[]; inventory: PublicInventory; versionsByExtension?: Record<string, Record<string, unknown>[]> } | null =
     process.env.PLAYWRIGHT_TEST_FIXTURES === "1" && process.env.PUBLIC_REGISTRY_SNAPSHOT_URL
       ? await fetch(new URL("/summary.json", process.env.PUBLIC_REGISTRY_SNAPSHOT_URL)).then(response => response.json())
       : null;
@@ -365,7 +365,7 @@ export async function getPublicVersionSummary(id: string, requested?: string) {
   const extension = catalog
     ? fixture ? normalizeCatalogRow(catalog) : await withScanSupport(normalizeCatalogRow(catalog))
     : live!.extension;
-  const releases: Record<string, unknown>[] = fixture ? [] : [...(live?.versions ||
+  const releases: Record<string, unknown>[] = fixture ? [...(fixture.versionsByExtension?.[id.toLowerCase()] || [])] : [...(live?.versions ||
     await cachedVersions(id, marketplaceRegistry(extension.registry)).catch(() => []))];
   const latest = String(releases.find(row => row.is_latest)?.version || catalog?.latest_version || extension.latest_version || releases[0]?.version || "");
   const version = requested || latest;

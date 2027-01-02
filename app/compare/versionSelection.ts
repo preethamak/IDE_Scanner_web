@@ -1,3 +1,5 @@
+import { isConcreteVersion } from "@/lib/marketplaceVersion";
+
 export type VersionEvidence = { version?: string; scan_state?: string; latest_scan_id?: string | null };
 
 type Version = { version?: string };
@@ -83,4 +85,21 @@ export function chooseEvidenceBaseline(versions: VersionEvidence[], preferred: s
   if (preferred) return chooseBaselineVersion(versions, preferred, target);
   return chooseBaselineVersion(versions.filter((item) =>
     item.version === target || reportedEvidence(item).kind === "complete"), "", target);
+}
+
+/** A profile can advertise a comparison only as a listed possibility, not a
+ * verified result. Both distinct releases need distinct completed scan IDs. */
+export function hasListedEvidencePair(versions: Record<string, unknown>[], target: string, targetScanId: unknown): boolean {
+  if (typeof targetScanId !== "string") return false;
+  const listed = versions.flatMap((row) => {
+    if (typeof row.version !== "string" || !isConcreteVersion(row.version)) return [];
+    const evidence = reportedEvidence({
+      version: row.version,
+      scan_state: typeof row.scan_state === "string" ? row.scan_state : undefined,
+      latest_scan_id: typeof row.latest_scan_id === "string" ? row.latest_scan_id : undefined,
+    });
+    return evidence.kind === "complete" && evidence.scanId ? [{ version: row.version, scanId: evidence.scanId.toLowerCase() }] : [];
+  });
+  const current = listed.find((row) => row.version === target && row.scanId === targetScanId.toLowerCase());
+  return Boolean(current && listed.some((row) => row.version !== current.version && row.scanId !== current.scanId));
 }

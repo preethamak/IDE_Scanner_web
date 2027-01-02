@@ -22,6 +22,7 @@ import PermissionDiffCard from "@/app/extensions/PermissionDiffCard";
 import { buildPermissionPassport } from "@/lib/permissionPassport";
 import { scannedMarketplace, type ReportFile } from "@/lib/reportContract";
 import { extensionPageModel, scanDecision } from "@/lib/extensionPageModel";
+import { hasListedEvidencePair } from "@/app/compare/versionSelection";
 
 // Public extension profiles are safe to serve from ISR. User-specific scan
 // actions and reports remain behind their own authenticated API/page routes.
@@ -57,6 +58,7 @@ export default async function ExtensionPage({ params }: { params: Promise<{ id: 
   const decision = pageModel.decision;
   const reportHref = pageModel.reportHref;
   const evidenceRecordedAt = pageModel.evidenceRecordedAt;
+  const comparisonPairListed = hasListedEvidencePair(product.versions, version, scan?.analysis_status === "complete" && scan.version === version ? scan.id : null);
   const inventory = await getPublicInventory().catch(() => null);
   const alternatives = inventory
     ? rankRelatedExtensions(
@@ -116,14 +118,20 @@ export default async function ExtensionPage({ params }: { params: Promise<{ id: 
             </a>
             <Link
               href={`/compare?extension=${encodeURIComponent(product.extension.id)}&to=${encodeURIComponent(version)}`}
+              aria-describedby="profile-comparison-availability"
             >
-              <GitCompareArrows size={15} />
-              Compare releases
+              <GitCompareArrows size={15} aria-hidden="true" />
+              {comparisonPairListed ? "Compare releases" : "Check comparison availability"}
             </Link>
             <WatchExtension extensionId={product.extension.id} version={version}
               scanId={scan?.id ? String(scan.id) : undefined} registry={product.extension.registry}
               scanRegistry={registry} scanVersion={typeof scan?.version === "string" ? scan.version : undefined} />
           </div>
+          <p id="profile-comparison-availability" className={ui.comparisonAvailability}>
+            {comparisonPairListed
+              ? "Two completed release scans are listed. Exact evidence is checked before comparison."
+              : "Two completed release scans are not listed here. Check availability for the versions you want to compare."}
+          </p>
         </div>
         <section id="overview" className={ui.decision} data-state={decision}>
           <span className={ui.eyebrow}>Current release</span>
