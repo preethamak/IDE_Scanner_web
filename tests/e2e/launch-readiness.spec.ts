@@ -55,6 +55,12 @@ test("homepage search metadata and public evidence are available without JavaScr
     const graphic = await page.request.get(graphicPath);
     expect(graphic.ok()).toBe(true);
     expect(graphic.headers()["content-type"]).toContain("image/png");
+    // The framework's image renderer must produce an actual PNG, not a
+    // status-200 fallback, and preserve the social preview dimensions.
+    const png = await graphic.body();
+    expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(png.subarray(12, 16).toString("ascii")).toBe("IHDR");
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
 
     const schema = (await page.locator('script[type="application/ld+json"]').allTextContents()).map((entry) => JSON.parse(entry));
     expect(schema.filter((entry) => entry["@type"] === "WebSite")).toEqual([
