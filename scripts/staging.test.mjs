@@ -184,7 +184,7 @@ describe("testui deployment", () => {
     expect(message).not.toContain("private-token-fixture");
   });
   it("protects all static assets and requires one GitHub owner", () => {
-    expect(stagingConfig(settings).assets.run_worker_first).toBe(true);
+    expect(stagingConfig(settings).assets).toMatchObject({ run_worker_first: true, html_handling: "none", not_found_handling: "none" });
     for (const id of ["github:100,github:200", "google:100", "github:me", ""]) {
       expect(() => stagingConfig({...settings, STAGING_ADMIN_USER_IDS:id})).toThrow();
     }

@@ -10,21 +10,28 @@ const stagingWorker = {
     if (url.hostname !== "testui.abscissa.dev") return new Response(null, { status: 404 });
     const oauth = request.method === "GET" && (path === "/api/auth/github" || path === "/api/auth/callback/github");
     let response: Response;
-    if (path === "/robots.txt") {
-      // Cloudflare adds a wildcard Allow before the origin rules on this zone.
-      // Give the major search crawlers an unambiguous, dedicated group.
-      response = new Response("User-agent: Googlebot\nUser-agent: Bingbot\nDisallow: /\n\nUser-agent: *\nDisallow: /\n");
-    } else if (path === "/sitemap.xml") {
-      response = new Response(null, { status: 404 });
-    } else if (oauth) {
-      response = await app.fetch(...args);
-    } else if (!await stagingSession(request, env.ABSCISSA_SCAN_DATA, env.ABSCISSA_ADMIN_USER_IDS, env.STAGING_REVIEWER_GITHUB_IDS)) {
-      response = stagingSignIn(url);
-    } else if (path.startsWith("/_next/static/") || /\.(?:css|js|png|svg|jpe?g|ico|webp|avif|woff2?|mp4|webm|txt)$/i.test(path) && !path.startsWith("/api/")) {
-      response = await (env.ASSETS as { fetch(req: Request): Promise<Response> }).fetch(request);
-      if (response.status === 404) response = await app.fetch(...args);
-    } else {
-      response = await app.fetch(...args);
+    try {
+      if (path === "/robots.txt") {
+        // Cloudflare adds a wildcard Allow before the origin rules on this zone.
+        // Give the major search crawlers an unambiguous, dedicated group.
+        response = new Response("User-agent: Googlebot\nUser-agent: Bingbot\nDisallow: /\n\nUser-agent: *\nDisallow: /\n");
+      } else if (path === "/sitemap.xml") {
+        response = new Response(null, { status: 404 });
+      } else if (oauth) {
+        response = await app.fetch(...args);
+      } else if (!await stagingSession(request, env.ABSCISSA_SCAN_DATA, env.ABSCISSA_ADMIN_USER_IDS, env.STAGING_REVIEWER_GITHUB_IDS)) {
+        response = stagingSignIn(url);
+      } else if (path.startsWith("/_next/static/") || /\.(?:css|js|png|svg|jpe?g|ico|webp|avif|woff2?|mp4|webm|txt)$/i.test(path) && !path.startsWith("/api/")) {
+        response = await (env.ASSETS as { fetch(req: Request): Promise<Response> }).fetch(request);
+        if (response.status === 404) response = await app.fetch(...args);
+      } else {
+        response = await app.fetch(...args);
+      }
+    } catch {
+      // Framework or binding failures must not escape the private boundary
+      // as a platform-generated response without staging privacy headers.
+      console.error("[staging] request failed before response");
+      response = new Response("Private staging is temporarily unavailable.", { status: 503 });
     }
     const result = new Response(response.body, response);
     result.headers.set("Cache-Control", "private, no-store");
