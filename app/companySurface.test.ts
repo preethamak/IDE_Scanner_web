@@ -79,11 +79,12 @@ describe("company site surface", () => {
     expect(consent).toContain("loadGoogleAnalytics");
   });
 
-  it("keeps the feedback launcher above a wrapped consent bar", () => {
+  it("keeps the optional consent region in normal flow without moving the feedback launcher", () => {
     const chrome = read("./companyChrome.module.css");
-    expect(chrome).toContain("@media (max-width: 760px)");
-    expect(chrome).toContain("@media (min-width: 761px) and (max-width: 980px)");
-    expect(chrome).toContain("bottom: 110px;");
+    const consent = chrome.match(/\.consentBanner\s*\{([^}]+)\}/)?.[1];
+    expect(consent).toBeTruthy();
+    expect(consent).not.toMatch(/position:\s*(fixed|absolute|sticky)/);
+    expect(chrome).not.toContain('body:has([aria-label="Analytics cookie consent"])');
   });
 
   it("exposes newsletter capture through a rate-limited endpoint", () => {
