@@ -203,41 +203,29 @@ jobs:
             exit 0
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
-      - name: Guard recovery reads and promotion with D1 size metadata
-        id: storage_gate
+      - name: Skip when the complete active cohort is fresh
+        id: active
         if: steps.promotion_gate.outputs.skip != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 26e873c5d55e5e386df482c9dbe8bcd7
           CLOUDFLARE_SCAN_DATABASE: abscissa-scan-data
-          D1_SCAN_CAPACITY_BYTES: ${{ vars.D1_SCAN_CAPACITY_BYTES || '500000000' }}
-        run: |
-          source scripts/lib/cloudflare-d1-errors.sh
-          source scripts/lib/publication-recovery-readiness.sh
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "CLOUDFLARE_API_TOKEN is required to inspect scan capacity."
-            exit 1
-          fi
-          if d1_recovery_capacity_status "$CLOUDFLARE_SCAN_DATABASE" "$D1_SCAN_CAPACITY_BYTES"; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            status=$?
-            d1_recovery_record_block "$status" capacity || exit 1
-          fi
-      - name: Skip when the complete active cohort is fresh
-        id: active
-        if: steps.promotion_gate.outputs.skip != 'true' && steps.storage_gate.outputs.available == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: 26e873c5d55e5e386df482c9dbe8bcd7
-          CLOUDFLARE_SCAN_DATABASE: abscissa-scan-data
           FRESH_SINCE: ${{ needs.inputs.outputs.fresh_since }}
+          D1_SCAN_CAPACITY_BYTES: ${{ vars.D1_SCAN_CAPACITY_BYTES || '500000000' }}
         run: |
           source scripts/lib/cloudflare-d1-errors.sh
           source scripts/lib/publication-recovery-readiness.sh
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "CLOUDFLARE_API_TOKEN is required to inspect the active release."
             exit 1
+          fi
+          # Same already-declared writer as this read-only freshness query.
+          if d1_recovery_capacity_status "$CLOUDFLARE_SCAN_DATABASE" "$D1_SCAN_CAPACITY_BYTES"; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            d1_recovery_record_block "$status" capacity || exit 1
+            exit 0
           fi
           if active_json=$(d1_recovery_read_json "$CLOUDFLARE_SCAN_DATABASE" "SELECT a.scanner_build,a.expected_reports,a.report_count_at_activation,COUNT(r.created_at) AS dated_reports,MIN(r.created_at) AS oldest_scan_at,MAX(r.created_at) AS newest_scan_at FROM app_scan_publication_releases a LEFT JOIN app_scan_publication_release_reports m ON m.release_id=a.id LEFT JOIN app_scan_reports r ON r.scan_id=m.scan_id WHERE a.active=1 GROUP BY a.id LIMIT 1"); then
             :
@@ -249,7 +237,9 @@ jobs:
           active_result=$(ACTIVE_JSON="$active_json" node --input-type=module <<'NODE'
           import { activeCohortIsFresh } from "./scripts/publication-freshness.mjs";
           const payload = JSON.parse(process.env.ACTIVE_JSON || "[]");
-          const row = payload.flatMap((item) => item.results || [])[0] || {};
+          const rows = payload[0].results;
+          if (rows.length > 1) process.exit(1);
+          const row = rows[0] || {};
           const active = activeCohortIsFresh(row, process.env.SCANNER_BUILD, Number(process.env.EXPECTED_REPORTS), process.env.FRESH_SINCE);
           process.stdout.write(JSON.stringify({ active, row }));
           NODE
@@ -262,7 +252,7 @@ jobs:
           fi
       - name: Wait for all active release members to have recent reports
         id: cohort
-        if: steps.promotion_gate.outputs.skip != 'true' && steps.storage_gate.outputs.available == 'true' && steps.active.outputs.skip != 'true' && steps.active.outputs.already_active != 'true'
+        if: steps.promotion_gate.outputs.skip != 'true' && steps.active.outputs.available == 'true' && steps.active.outputs.skip != 'true' && steps.active.outputs.already_active != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 26e873c5d55e5e386df482c9dbe8bcd7
@@ -279,7 +269,7 @@ jobs:
             d1_recovery_record_block "$status" cohort || exit 1
             exit 0
           fi
-          ready=$(node -e 'const d=JSON.parse(process.argv[1]);const n=d[0]?.results?.[0]?.ready;if(!Number.isSafeInteger(n)||n<0)process.exit(1);process.stdout.write(String(n))' "$result")
+          ready=$(node -e 'const d=JSON.parse(process.argv[1]);const rows=d[0]?.results;const n=rows?.[0]?.ready;if(rows?.length!==1||!Number.isSafeInteger(n)||n<0)process.exit(1);process.stdout.write(String(n))' "$result")
           if [ "$ready" != "$EXPECTED_REPORTS" ]; then
             echo "Waiting for public analysis. $ready of $EXPECTED_REPORTS active release members have recent reports."
             exit 0
@@ -287,7 +277,7 @@ jobs:
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Promote only through the exact validation workflow
-        if: steps.storage_gate.outputs.available == 'true' && steps.cohort.outputs.ready == 'true'
+        if: steps.active.outputs.available == 'true' && steps.cohort.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FRESH_SINCE: ${{ needs.inputs.outputs.fresh_since }}
