@@ -248,6 +248,9 @@ test("fresh UTC reset allows review only with idle sealed pilot, not stale daily
   for(const key of Object.keys(s.namespace))if(key!=="storageBytes")s.namespace[key]=0;
   for(const key of Object.keys(s.account))if(key!=="storageBytes")s.account[key]=0;
   s.workerRequests=0;
+  assert.equal(planDistinctBackfillWave(q).status,"blocked"); // previous-day pinned metadata
+  const refreshed=JSON.parse(q.manifestContent);refreshed.generated_at=s.at;
+  q.manifestContent=encodeCandidateManifest(refreshed);q.manifestSha256=manifestDigest(q.manifestContent);q.inventory.manifestSha256=q.manifestSha256;
   assert.equal(planDistinctBackfillWave(q).status,"review-only");
   s.namespace.rowsRead=1;s.account.rowsRead=1;
   assert.equal(planDistinctBackfillWave(q).status,"blocked");
@@ -287,5 +290,18 @@ test("target shard logical object and physical reserve can block all new waves",
     const capacity=reviewFreshWaveCapacity(q.pilotEvidence,q.observation,q.now);
     assert.equal(capacity.status,"review-only");assert.equal(capacity.maximum,0);
     assert.equal(planDistinctBackfillWave(q).status,"blocked");
+  }
+});
+
+test("logical ID already represented by another registry is provider refresh, never a new distinct extension",()=>{
+  const q=waveFixture();q.inventory.releases.push({extensionId:"Fixture.New",registry:"openvsx",version:"1.1.0",scannerBuild:q.scannerBuild});
+  const result=planDistinctBackfillWave(q);
+  assert.deepEqual(result.selected.map(x=>[x.extensionId,x.reason]),[["fixture.another","distinct-id"],["fixture.previous","release-refresh"],["fixture.new","provider-refresh"]]);
+});
+test("pinned candidate metadata must be valid, not future and on the fresh UTC day",()=>{
+  for(const generated_at of ["bad","2026-12-29T23:59:59.000Z","2026-12-30T09:45:01.000Z","2026-12-30T09:44:00Z"]) {
+    const q=waveFixture(), manifest=JSON.parse(q.manifestContent);manifest.generated_at=generated_at;
+    q.manifestContent=encodeCandidateManifest(manifest);q.manifestSha256=manifestDigest(q.manifestContent);q.inventory.manifestSha256=q.manifestSha256;
+    const result=planDistinctBackfillWave(q);assert.equal(result.reason,"stale-or-invalid-candidate-manifest");
   }
 });
