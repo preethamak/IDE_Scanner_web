@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { publicationFreshSince } from "./publication-freshness.mjs";
 import { defaultMarketplacePageCount } from "./marketplace-pagination.mjs";
 import { fetchMarketplacePages, mergeRankedCandidates, selectCandidateWindow } from "./candidate-discovery.mjs";
-import { buildCandidateManifest, encodeCandidateManifest, manifestDigest, readCandidateManifest } from "./candidate-manifest.mjs";
+import { buildCandidateManifest, encodeCandidateManifest, manifestDigest, readCandidateManifest, candidateManifestIsFresh } from "./candidate-manifest.mjs";
 
 const scannerBuild = String(process.env.SCANNER_BUILD || "")
   .trim()
@@ -52,6 +52,19 @@ if (!/^[0-9a-f]{40}$/.test(scannerBuild)) {
 
 // Validate the pinned input before any remote D1 read or write.
 const pinnedManifest = manifestPath ? readCandidateManifest(await readFile(manifestPath, "utf8"), manifestSha, scannerBuild) : null;
+function validatePinnedWindow(manifest, cutoff = new Date().toISOString()) {
+  if (!candidateManifestIsFresh(manifest, cutoff)) {
+    throw new Error("Pinned candidate manifest must be freshly observed on this UTC quota day; no jobs were written.");
+  }
+  const window = selectCandidateWindow(manifest.candidates, candidateOffset, requestedCandidateCount);
+  // A v1 manifest is metadata only. Keep cached/unknown items for historical
+  // planning, but never silently queue them or skip them to advance offsets.
+  if (window.some(item => item.observation !== "upstream" || !["vs-marketplace", "openvsx"].includes(item.registry))) {
+    throw new Error("Pinned candidate window contains unobserved or unknown-provider releases; no jobs were written.");
+  }
+  return window;
+}
+const pinnedSelected = pinnedManifest ? validatePinnedWindow(pinnedManifest) : null;
 
 if (requireActiveRelease) {
   const active = queryD1(`
@@ -178,7 +191,7 @@ if (pinnedManifest) {
     candidates = mergeRankedCandidates(catalog, marketplace);
   }
 }
-const selected = selectCandidateWindow(candidates, candidateOffset, requestedCandidateCount);
+const selected = pinnedSelected || selectCandidateWindow(candidates, candidateOffset, requestedCandidateCount);
 
 if (planOut) {
   const previous = previousManifestPath ? readCandidateManifest(await readFile(previousManifestPath, "utf8"), previousManifestSha) : null;
@@ -189,7 +202,10 @@ if (planOut) {
   // A plan is public metadata only; no queue inserts or scan dispatch.
   console.log(JSON.stringify({ manifest_sha256: digest, ...manifest.summary }, null, 2));
 } else {
+  // A slow gate check may cross UTC midnight; revalidate pinned admission
+  // before constructing any write statements.
   const now = new Date().toISOString();
+  if (pinnedManifest) validatePinnedWindow(pinnedManifest, now);
   const statements = selected.map((item) => {
     const id = `candidate-${randomUUID()}`;
     const values = [

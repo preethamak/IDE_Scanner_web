@@ -1,4 +1,4 @@
-import { readCandidateManifest } from "../candidate-manifest.mjs";
+import { readCandidateManifest, candidateManifestIsFresh } from "../candidate-manifest.mjs";
 import { reviewFreshWaveCapacity } from "./pilot-budget-review.mjs";
 
 // Offline, planning only. This never queues jobs or certifies publications.
@@ -8,9 +8,7 @@ export function planDistinctBackfillWave({ pilotEvidence, observation, now, mani
     const capacity=reviewFreshWaveCapacity(pilotEvidence,observation,now);
     if(capacity.status!=="review-only"||capacity.maximum===0)return blocked(capacity.reason||"no-modeled-headroom");
     const manifest=readCandidateManifest(manifestContent,manifestSha256,scannerBuild);
-    const generated=typeof manifest.generated_at==="string"?Date.parse(manifest.generated_at):NaN, cutoff=Date.parse(capacity.asOf);
-    if(!Number.isFinite(generated)||new Date(generated).toISOString()!==manifest.generated_at||
-        manifest.generated_at.slice(0,10)!==capacity.asOf.slice(0,10)||generated>cutoff||cutoff-generated>24*60*60*1000)
+    if(!candidateManifestIsFresh(manifest,capacity.asOf))
       return blocked("stale-or-invalid-candidate-manifest");
     if(!inventory||inventory.scopeVerified!==true||inventory.asOf!==observation.snapshot.at||
         inventory.archiveScopeSha256!==capacity.archiveScopeSha256||inventory.manifestSha256!==manifestSha256||!Array.isArray(inventory.releases)||inventory.releases.length>10000)
