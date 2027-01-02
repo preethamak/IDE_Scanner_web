@@ -57,13 +57,18 @@ payload/physical/object reserves under actual repository 200MB/250MB/10k
 caps. No default verified headroom. Any dimension exhausted → zero.
 
 Use existing SHA-pinned v1 candidate manifest parser with exact scanner
-commit. `inventory` must be independently attested (`scopeVerified:true`),
+commit. Its generated_at must be strict UTC ISO, no future time, on the
+same UTC quota day and no more than 24 hours before the fresh cutoff. A
+UTC reset requires newly observed and pinned candidate metadata. `inventory` must be independently attested (`scopeVerified:true`),
 same cutoff `asOf`, exact `archiveScopeSha256` and candidate
 `manifestSha256`, `releases` array up to 10k of exact known registry,
 extensionId, version, scannerBuild. This is coverage inventory, not artifact
 provenance, ACL or publication evidence. The planner suppresses only exact
-covered release tuples, prioritizes uncovered distinct IDs over version or
-build refresh, then known change classification and rank, and withholds
+covered release tuples, prioritizes uncovered distinct lowercase logical IDs across providers over
+version/build/provider refresh. A previously covered logical ID in another
+registry still needs exact provider-specific work, but never adds another
+distinct extension to the model. Within each class, prioritize known changes
+and rank; withhold
 cached/unknown origin. v1 candidates are not immutable artifact identities;
 every selected item must independently pass exact artifact/provider/platform,
 attempt/receipt/ACL and publication admission before any live action.
@@ -139,7 +144,7 @@ freshness, actual report coverage, app publication or readiness to sell.
 npx vitest run scripts/private-do-pilot/pilot-budget-review.test.mjs
 ```
 
-50 local tests passed, including seven new planner cases: incomplete pilot,
+52 local tests passed, including nine new planner cases: incomplete pilot,
 stale or wrong scope, unknown/current CPU, quota exhaustion across all
 dimensions, separate target meter/physical gap and archive caps, exact
 inventory and pinned manifest, 10k synthetic distinct manifest bound. No
