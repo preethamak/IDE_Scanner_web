@@ -29,88 +29,54 @@ function safeReasonSummary(body) {
 }
 
 /**
- * Classify the protected release-health response for the catalog workflow.
- * A delayed GitHub runner is observable and still accepts queued requests, so
- * it should warn without making an otherwise successful catalog refresh fail.
+ * Classify protected release health for the catalog workflow. A warning
+ * preserves catalog success without claiming launch verification or queue
+ * admission. Every warning shares the same closed set of consistent fields.
  */
 export function classifyReleaseHealth(status, body) {
   if (status >= 200 && status < 300 && body?.healthy === true && Array.isArray(body.reasons) && body.reasons.length === 0) {
     return { outcome: "pass", message: "Public release health passed." };
   }
 
-  // Catalog refresh can legitimately run during an idle period. Preserve a
-  // warning here while the protected launch check remains strictly unhealthy.
-  const missingSamples = [
-    ...(body?.scan_failure_rate === null ? [MISSING_SCAN] : []),
-    ...(body?.notification_failure_rate === null ? [MISSING_NOTIFICATION] : []),
+  const failure = { outcome: "fail", message: `Public release health failed: ${status}. ${safeReasonSummary(body)}` };
+  if (
+    status !== 503 || body?.healthy !== false ||
+    !["ready", "runner_delayed"].includes(body?.runner_status) ||
+    !Number.isSafeInteger(body?.current_report_count) || body.current_report_count <= 0 ||
+    !Array.isArray(body.reasons) || !body.reasons.length
+  ) return failure;
+
+  // Match evaluatePublicationHealth: a sampled failure rate of at most 10%
+  // is nonfatal; null means unavailable, not zero. Missing samples and delayed
+  // runner reasons must correspond exactly to the respective fields.
+  const validRate = (rate) => typeof rate === "number" && Number.isFinite(rate) && rate >= 0 && rate <= 0.1;
+  const samples = [[body.scan_failure_rate, MISSING_SCAN], [body.notification_failure_rate, MISSING_NOTIFICATION]];
+  if (!samples.every(([rate, reason]) => rate === null ? body.reasons.includes(reason) : validRate(rate) && !body.reasons.includes(reason))) return failure;
+
+  const delayed = body.runner_status === "runner_delayed";
+  if (body.reasons.includes(RUNNER_DELAY_REASON) !== delayed) return failure;
+
+  const missingSamples = samples.filter(([rate]) => rate === null).map(([, reason]) => reason);
+  const nonfatalReasons = [
+    ...missingSamples, ...(delayed ? [RUNNER_DELAY_REASON] : []), ...STALE_PUBLICATION_REASONS,
   ];
-  const nonfatalReasons = [...missingSamples, RUNNER_DELAY_REASON, ...STALE_PUBLICATION_REASONS];
-  if (status === 503 && body?.healthy === false && ["ready", "runner_delayed"].includes(body?.runner_status) &&
-      Number(body?.current_report_count || 0) > 0 && missingSamples.length &&
-      [null, 0].includes(body?.scan_failure_rate) && [null, 0].includes(body?.notification_failure_rate) &&
-      Array.isArray(body?.reasons) && body.reasons.length > 0 &&
-      missingSamples.every((reason) => body.reasons.includes(reason)) &&
-      body.reasons.includes(RUNNER_DELAY_REASON) === (body.runner_status === "runner_delayed") &&
-      body.reasons.every((reason) => nonfatalReasons.includes(reason))) {
-    return { outcome: "warn", message: `Catalog refresh completed; scan or notification samples are unavailable. Launch health remains unverified. ${safeReasonSummary(body)}` };
+  if (!body.reasons.every((reason) => nonfatalReasons.includes(reason))) return failure;
+
+  const warn = (message) => ({
+    outcome: "warn",
+    message: `Catalog refresh completed; ${message} Launch health remains unverified. ${safeReasonSummary(body)}`,
+  });
+  if (missingSamples.length) return warn("scan or notification samples are unavailable.");
+
+  if (delayed && body.reasons.length === 1) return warn("the GitHub scan runner heartbeat is delayed.");
+
+  if (!delayed) return warn("the older publication manifest needs a future scan-corpus refresh.");
+
+  if (body.reasons.every((reason) => [RUNNER_DELAY_REASON, "Public scan corpus is older than 30 hours."].includes(reason))) {
+    return warn("published reports exist, while the GitHub scan runner heartbeat is delayed.");
   }
 
-  if (
-    status === 503 &&
-    body?.healthy === false &&
-    Array.isArray(body.reasons) &&
-    body.reasons.length === 1 &&
-    body.reasons[0] === RUNNER_DELAY_REASON
-  ) {
-    return {
-      outcome: "warn",
-      message: `${RUNNER_DELAY_REASON} Catalog refresh completed; queued scans remain accepted. Launch health remains unverified.`,
-    };
-  }
-
-  // Catalog refresh and scan publication are separate pipelines. An older
-  // immutable release can remain stale after later scans supersede members,
-  // while the database, runner, and current scan pipeline are healthy. Keep
-  // that condition visible as a warning without marking catalog refresh as a
-  // failed deployment.
-  if (
-    status === 503 &&
-    body?.healthy === false &&
-    body?.runner_status === "ready" &&
-    body?.scan_failure_rate === 0 &&
-    body?.notification_failure_rate === 0 &&
-    Number(body?.current_report_count || 0) > 0 &&
-    Array.isArray(body.reasons) &&
-    body.reasons.length > 0 &&
-    body.reasons.every((reason) => STALE_PUBLICATION_REASONS.has(reason))
-  ) {
-    return {
-      outcome: "warn",
-      message: `Catalog refresh completed; the older publication manifest needs a future scan-corpus refresh. Launch health remains unverified. ${safeReasonSummary(body)}`,
-    };
-  }
-
-  if (
-    status === 503 &&
-    body?.healthy === false &&
-    body?.runner_status === "runner_delayed" &&
-    body?.scan_failure_rate === 0 &&
-    body?.notification_failure_rate === 0 &&
-    Number(body?.current_report_count || 0) > 0 &&
-    Array.isArray(body.reasons) &&
-    body.reasons.length > 0 &&
-    body.reasons.every((reason) => [RUNNER_DELAY_REASON, "Public scan corpus is older than 30 hours."].includes(reason))
-  ) {
-    return {
-      outcome: "warn",
-      message: `Catalog refresh completed; Cloudflare D1 has reports, while the GitHub scan runner heartbeat is delayed. Launch health remains unverified. ${safeReasonSummary(body)}`,
-    };
-  }
-
-  return {
-    outcome: "fail",
-    message: `Public release health failed: ${status}. ${safeReasonSummary(body)}`,
-  };
+  return failure;
 }
 
 async function main() {

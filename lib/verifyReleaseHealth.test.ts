@@ -14,6 +14,10 @@ describe("classifyReleaseHealth", () => {
     expect(
       classifyReleaseHealth(503, {
         healthy: false,
+        runner_status: "runner_delayed",
+        current_report_count: 250,
+        scan_failure_rate: 0.1,
+        notification_failure_rate: 0.05,
         reasons: ["Deep Scan runner is runner_delayed."],
       }),
     ).toMatchObject({ outcome: "warn" });
@@ -75,6 +79,33 @@ describe("catalog health diagnostic honesty", () => {
     expect(classifyReleaseHealth(503, { ...missing, reasons: [stale, unavailableScan] }).outcome).toBe("fail");
     expect(classifyReleaseHealth(503, { ...missing, runner_status: "runner_delayed" }).outcome).toBe("fail");
     expect(classifyReleaseHealth(503, { ...missing, reasons: [...missing.reasons, delayed] }).outcome).toBe("fail");
+  });
+
+  it("requires consistent fields even for runner-only or delayed-stale warnings", () => {
+    const runnerOnly = { ...missing, runner_status: "runner_delayed", scan_failure_rate: 0.1, notification_failure_rate: 0.05, reasons: [delayed] };
+    for (const body of [
+      { ...runnerOnly, runner_status: "ready" },
+      { ...runnerOnly, runner_status: "storage_unavailable" },
+      { ...runnerOnly, scan_failure_rate: 0.1001 },
+      { ...runnerOnly, notification_failure_rate: -0.01 },
+      { ...runnerOnly, scan_failure_rate: null },
+      { ...runnerOnly, scan_failure_rate: undefined },
+      { ...runnerOnly, notification_failure_rate: "0" },
+      { ...runnerOnly, current_report_count: "250" },
+      { ...runnerOnly, current_report_count: 0 },
+      { ...runnerOnly, reasons: [stale] },
+      { ...runnerOnly, reasons: [delayed, unavailableScan] },
+      { ...runnerOnly, reasons: [delayed, "Active release is missing published reports."] },
+    ]) {
+      expect(classifyReleaseHealth(503, body).outcome).toBe("fail");
+    }
+    const valid = classifyReleaseHealth(503, runnerOnly);
+    expect(valid.outcome).toBe("warn");
+    expect(valid.message).not.toContain("queued scans remain accepted");
+    expect(valid.message).toContain("Launch health remains unverified.");
+    expect(classifyReleaseHealth(503, { ...runnerOnly, reasons: [delayed, stale] }).outcome).toBe("warn");
+    expect(classifyReleaseHealth(503, { ...runnerOnly, runner_status: "ready", reasons: [stale] }).outcome).toBe("warn");
+    expect(classifyReleaseHealth(503, { ...missing, notification_failure_rate: 0.05, reasons: [stale, unavailableScan] }).outcome).toBe("warn");
   });
 
   it("never reports arbitrary body or reason content in failed diagnostics", () => {
