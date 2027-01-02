@@ -28,6 +28,24 @@ fixture.products[compareId] = {
   extension: compareExtension, versions: compareScans.map((r, i) => ({ version: r.version, extension_id: compareId, is_latest: i === 1, latest_scan_id: r.scan.id })),
   scans: compareScans,
 };
+// The compact summary is readable, but the exact historical report contains
+// an unsupported decision. Exercise the real page's report-contract failure
+// branch, without adding this synthetic row to any published catalog.
+const brokenId = "e2e.report-unavailable";
+const brokenVersion = "1.0.0";
+const brokenScanId = "e2e-invalid-report";
+const brokenExtension = { ...compareExtension, id: brokenId, name: "report-unavailable", display_name: "Report Unavailable Fixture", latest_version: "2.0.0" };
+const brokenScan = { ...compareScans[0].scan, id: brokenScanId, extension_id: brokenId, version: brokenVersion, decision: "unsupported-fixture-decision" };
+fixture.products[brokenId] = {
+  extension: brokenExtension,
+  versions: [ { version: "2.0.0", extension_id: brokenId, is_latest: true }, { version: brokenVersion, extension_id: brokenId, latest_scan_id: brokenScanId } ],
+  scans: [{ version: brokenVersion, scan: brokenScan,
+    findings: [{ rule_id: "invalid-report-sentinel", title: "Invalid report evidence sentinel" }], files: [], dependencies: [] }],
+};
+const brokenSummary = { ...inventory.items.find(item => item.extension_id === "GitHub.copilot"),
+  extension_id: brokenId, version: brokenVersion, scan_id: brokenScanId,
+  artifact_sha256: brokenScan.artifact_sha256, registry: "vs-marketplace", decision: "incomplete", public_outcome: "incomplete", required_providers_complete: false,
+};
 const fixtureBody = JSON.stringify(fixture);
 createServer((request, response) => {
   if (request.url === "/health") { response.writeHead(200); response.end("ready"); return; }
@@ -40,7 +58,7 @@ createServer((request, response) => {
   }
   if (request.url === "/summary.json") {
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ inventory, catalog: [...catalog, guest].map(item => ({ ...item, latest_scan: null })) }));
+    response.end(JSON.stringify({ inventory: { ...inventory, items: [...inventory.items, brokenSummary] }, catalog: [...catalog, guest, brokenExtension].map(item => ({ ...item, latest_scan: null })) }));
     return;
   }
   if (request.method !== "GET" || request.url !== "/registry-snapshot.json") { response.writeHead(404); response.end(); return; }
