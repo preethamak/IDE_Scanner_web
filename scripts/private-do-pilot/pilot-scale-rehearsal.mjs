@@ -6,7 +6,7 @@ import { reportStorageFixture } from "../benchmark-report-object-storage.mjs";
 import { compactCloudflareBundle } from "../report-compaction-v1.mjs";
 import { stageReportObject, readReportObject } from "../cloudflare-report-object-storage.mjs";
 import { createSqliteDurableArchiveFixture } from "../durable-report-object-storage.fixture.mjs";
-import { DURABLE_REPORT_SHARD_OBJECT_CAP, DURABLE_REPORT_SHARD_PAYLOAD_CAP, DURABLE_REPORT_SHARD_PHYSICAL_CAP } from "../durable-report-object-storage.mjs";
+import { stageVerifiedDurableReportObject, DURABLE_REPORT_SHARD_OBJECT_CAP, DURABLE_REPORT_SHARD_PAYLOAD_CAP, DURABLE_REPORT_SHARD_PHYSICAL_CAP } from "../durable-report-object-storage.mjs";
 
 const hash = s => createHash("sha256").update(s).digest("hex");
 const sum = values => values.reduce((a,b)=>a+b,0);
@@ -42,7 +42,8 @@ export function scaleReportFixture(i, version="1.0.0", profile="mixed") {
   return {id,version,tier,report:JSON.stringify(compact.bundle),previews:compact.previews.map(p=>JSON.stringify(p.content))};
 }
 
-export async function rehearseScale(n=1000, profile="mixed") {
+export async function rehearseScale(n=1000, profile="mixed", mode="baseline") {
+  if(!["baseline","single-rpc"].includes(mode)) throw Error("invalid staging mode");
   if(!["mixed","ceiling"].includes(profile)||(profile==="ceiling"&&n>1000)) throw Error("profile must be mixed or ceiling (max 1000)");
   if(!Number.isSafeInteger(n)||n<1||n>10000) throw Error("count must be 1-10000");
   const f=createSqliteDurableArchiveFixture(), releases=[], tiers={small:0,medium:0,large:0};
@@ -53,9 +54,10 @@ export async function rehearseScale(n=1000, profile="mixed") {
   const getCap=()=>[...f.shards.entries()].map(([name,s])=>({name,...s.archive.capacity()})).sort((a,b)=>a.name.localeCompare(b.name));
   const physical=()=>sum(getCap().map(x=>x.physicalBytes));
   const payload=()=>sum(getCap().map(x=>x.payloadBytes));
+  const stageObject = mode==="single-rpc" ? async text=>(await stageVerifiedDurableReportObject(f.namespace,text)).marker : text=>stageReportObject(f.bucket,text);
   async function stage(fixture) {
     const texts=[fixture.report,...fixture.previews], markers=[];
-    for(const text of texts) markers.push(await stageReportObject(f.bucket,text));
+    for(const text of texts) markers.push(await stageObject(text));
     rawBytes+=sum(markers.map(m=>m.bytes));
     pointerBytes+=sum(markers.map(m=>Buffer.byteLength(JSON.stringify(m))));
     return markers;
@@ -86,7 +88,7 @@ export async function rehearseScale(n=1000, profile="mixed") {
       const fixture=scaleReportFixture(i,"1.0.0",profile), t=performance.now();
       const texts=[fixture.report,...fixture.previews];
       const markers=[];
-      for(const data of texts)markers.push(await stageReportObject(f.bucket,data));
+      for(const data of texts)markers.push(await stageObject(data));
       assert.deepEqual(markers,releases[i]);retryTimes.push(performance.now()-t);retries++;
     }
     assert.deepEqual(getCap(),priorCapacity);
@@ -112,7 +114,7 @@ export async function rehearseScale(n=1000, profile="mixed") {
     }
     sampleMemory();
     const total=counts(f.metrics), max=Math.max(...shards.map(s=>s.physicalBytes)), min=Math.min(...shards.map(s=>s.physicalBytes));
-    return {dataset:"deterministic synthetic mix; no provider/publication/ACL activation",profile,node:process.version,distinctExtensions:n,retainedReleases:n+versions,tiers,objects,rawBytes,pointerBytes,payloadBytes:payload(),physicalBytes:physical(),maxShardPhysicalBytes:max,minPopulatedShardPhysicalBytes:min,shardMaxToMean:+(max/(physical()/16)).toFixed(3),shards,phases,totals:total,latency:{stage:latency(writes),exactRead:latency(readTimes),exactRetry:latency(retryTimes),newVersionStage:latency(revisionTimes)},elapsedMs:Math.round(performance.now()-start),peakRssSampledBytes:peakRss,activationAuthorized:false};
+    return {dataset:"deterministic synthetic mix; no provider/publication/ACL activation",profile,mode,node:process.version,distinctExtensions:n,retainedReleases:n+versions,tiers,objects,rawBytes,pointerBytes,payloadBytes:payload(),physicalBytes:physical(),maxShardPhysicalBytes:max,minPopulatedShardPhysicalBytes:min,shardMaxToMean:+(max/(physical()/16)).toFixed(3),shards,phases,totals:total,latency:{stage:latency(writes),exactRead:latency(readTimes),exactRetry:latency(retryTimes),newVersionStage:latency(revisionTimes)},elapsedMs:Math.round(performance.now()-start),peakRssSampledBytes:peakRss,activationAuthorized:false};
   } finally {f.close()}
 }
-if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) console.log(JSON.stringify(await rehearseScale(Number(process.argv[2]||1000),process.argv[3]||"mixed"),null,2));
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) console.log(JSON.stringify(await rehearseScale(Number(process.argv[2]||1000),process.argv[3]||"mixed",process.argv[4]||"baseline"),null,2));

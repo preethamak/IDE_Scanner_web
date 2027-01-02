@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import {
-  decodeReportObject, REPORT_OBJECT_FORMAT, MAX_REPORT_BYTES, MAX_COMPRESSED_BYTES,
+  encodeReportObject, decodeReportObject, REPORT_OBJECT_FORMAT, MAX_REPORT_BYTES, MAX_COMPRESSED_BYTES,
 } from "./cloudflare-report-object-storage.mjs";
 
 /**
@@ -188,6 +188,63 @@ export function createDurableReportShard(storage, shardName, {
     return { payloadBytes: row.payload_bytes, objectCount: row.object_count, physicalBytes };
   }
 
+  async function appendVerified(key,input,readback) {
+    checkShard(key);
+    const candidate = validateCandidate(key, input);
+    const created = storage.transactionSync(() => {
+      const existing = load(key);
+      if (existing) {
+        const marker = { format: REPORT_OBJECT_FORMAT, sha256: existing.sha256, key, bytes: existing.rawBytes };
+        if (decodeReportObject(marker, existing.body) !== candidate.json) reject();
+        // Different gzip encodings may legitimately have identical raw
+        // evidence. Preserve the first durably verified compressed body.
+        return false;
+      }
+
+      const previous = capacity();
+      if (!expectedLedger || previous.payloadBytes !== expectedLedger.payloadBytes
+        || previous.objectCount !== expectedLedger.objectCount) {
+        reject("Private archive capacity ledger mismatch; new writes blocked.");
+      }
+      const projected = previous.payloadBytes + candidate.compressed.length;
+      if (projected > maxPayloadBytes || previous.physicalBytes >= maxPhysicalBytes
+        || previous.objectCount >= DURABLE_REPORT_SHARD_OBJECT_CAP) {
+        throw new DurableReportArchiveError("Private archive shard capacity exhausted; existing evidence preserved.", 507);
+      }
+      const chunkCount = candidate.compressed.length > DURABLE_REPORT_CHUNK_BYTES
+        ? Math.ceil(candidate.compressed.length / DURABLE_REPORT_CHUNK_BYTES) : 0;
+      sql.exec(`INSERT INTO report_objects(object_key,raw_sha256,raw_bytes,compressed_sha256,compressed_bytes,chunk_count,body)
+                VALUES(?,?,?,?,?,?,?)`, key, candidate.sha256, candidate.rawBytes, candidate.compressedSha,
+        candidate.compressed.length, chunkCount, chunkCount ? null : exactBuffer(candidate.compressed));
+      for (let index = 0; index < chunkCount; index++) {
+        const start = index * DURABLE_REPORT_CHUNK_BYTES;
+        sql.exec("INSERT INTO report_object_chunks(object_key,chunk_index,body) VALUES(?,?,?)",
+          key, index, exactBuffer(candidate.compressed.subarray(start, start + DURABLE_REPORT_CHUNK_BYTES)));
+      }
+      sql.exec("UPDATE report_archive_capacity SET payload_bytes=?,object_count=? WHERE singleton=1", projected, previous.objectCount + 1);
+      const after = capacity();
+      if (after.payloadBytes !== projected || after.objectCount !== previous.objectCount + 1) reject();
+      if (after.physicalBytes > maxPhysicalBytes) {
+        // Abort the whole transaction. Do not truncate, move, or delete data
+        // to force space, and never commit a partial object's pointer.
+        throw new DurableReportArchiveError("Private archive shard capacity exhausted; existing evidence preserved.", 507);
+      }
+      const stored = load(key);
+      if (!stored || stored.rawBytes !== candidate.rawBytes || !stored.body.equals(candidate.compressed)) reject();
+      return { payloadBytes: projected, objectCount: previous.objectCount + 1 };
+    });
+    if (created) expectedLedger = created;
+    // A failing sync leaves no published D1 pointer. A later exact retry
+    // can reuse a durably verified object rather than overwrite it.
+    await storage.sync();
+    if (!readback) return { created: Boolean(created) };
+    // Read from the actual committed archive after sync, never echo the
+    // input. A receipt is useful only while exact raw bytes still match.
+    const stored = load(key);
+    if (!stored || decodeReportObject({format:REPORT_OBJECT_FORMAT,sha256:candidate.sha256,key,bytes:candidate.rawBytes},stored.body)!==candidate.json) reject();
+    return { created: Boolean(created), size:stored.body.length, bytes:exactBuffer(stored.body) };
+  }
+
   return {
     /** Future internal RPC method; existing codec rechecks exact raw hash. */
     async readReportObject(key) {
@@ -203,56 +260,13 @@ export function createDurableReportShard(storage, shardName, {
      * Immutable append. Strongly consistent SQL transaction includes header,
      * chunks and capacity ledger. Never overwrite or delete prior evidence.
      */
-    async putReportObject(key, input) {
-      checkShard(key);
-      const candidate = validateCandidate(key, input);
-      const created = storage.transactionSync(() => {
-        const existing = load(key);
-        if (existing) {
-          const marker = { format: REPORT_OBJECT_FORMAT, sha256: existing.sha256, key, bytes: existing.rawBytes };
-          if (decodeReportObject(marker, existing.body) !== candidate.json) reject();
-          // Different gzip encodings may legitimately have identical raw
-          // evidence. Preserve the first durably verified compressed body.
-          return false;
-        }
+    async putReportObject(key,input) {
+      return appendVerified(key,input,false);
+    },
 
-        const previous = capacity();
-        if (!expectedLedger || previous.payloadBytes !== expectedLedger.payloadBytes
-          || previous.objectCount !== expectedLedger.objectCount) {
-          reject("Private archive capacity ledger mismatch; new writes blocked.");
-        }
-        const projected = previous.payloadBytes + candidate.compressed.length;
-        if (projected > maxPayloadBytes || previous.physicalBytes >= maxPhysicalBytes
-          || previous.objectCount >= DURABLE_REPORT_SHARD_OBJECT_CAP) {
-          throw new DurableReportArchiveError("Private archive shard capacity exhausted; existing evidence preserved.", 507);
-        }
-        const chunkCount = candidate.compressed.length > DURABLE_REPORT_CHUNK_BYTES
-          ? Math.ceil(candidate.compressed.length / DURABLE_REPORT_CHUNK_BYTES) : 0;
-        sql.exec(`INSERT INTO report_objects(object_key,raw_sha256,raw_bytes,compressed_sha256,compressed_bytes,chunk_count,body)
-                  VALUES(?,?,?,?,?,?,?)`, key, candidate.sha256, candidate.rawBytes, candidate.compressedSha,
-          candidate.compressed.length, chunkCount, chunkCount ? null : exactBuffer(candidate.compressed));
-        for (let index = 0; index < chunkCount; index++) {
-          const start = index * DURABLE_REPORT_CHUNK_BYTES;
-          sql.exec("INSERT INTO report_object_chunks(object_key,chunk_index,body) VALUES(?,?,?)",
-            key, index, exactBuffer(candidate.compressed.subarray(start, start + DURABLE_REPORT_CHUNK_BYTES)));
-        }
-        sql.exec("UPDATE report_archive_capacity SET payload_bytes=?,object_count=? WHERE singleton=1", projected, previous.objectCount + 1);
-        const after = capacity();
-        if (after.payloadBytes !== projected || after.objectCount !== previous.objectCount + 1) reject();
-        if (after.physicalBytes > maxPhysicalBytes) {
-          // Abort the whole transaction. Do not truncate, move, or delete data
-          // to force space, and never commit a partial object's pointer.
-          throw new DurableReportArchiveError("Private archive shard capacity exhausted; existing evidence preserved.", 507);
-        }
-        const stored = load(key);
-        if (!stored || stored.rawBytes !== candidate.rawBytes || !stored.body.equals(candidate.compressed)) reject();
-        return { payloadBytes: projected, objectCount: previous.objectCount + 1 };
-      });
-      if (created) expectedLedger = created;
-      // A failing sync leaves no published D1 pointer. A later exact retry
-      // can reuse a durably verified object rather than overwrite it.
-      await storage.sync();
-      return { created: Boolean(created) };
+    // Inactive opt-in seam: no hosted pilot RPC exposes this method.
+    async stageExactReportObject(key,input) {
+      return appendVerified(key,input,true);
     },
 
     // Only for a trusted local/staging operator, not a public API.
@@ -281,4 +295,21 @@ export function createDurableReportBucket(namespace) {
       await stubFor(key).putReportObject(key, exactBuffer(body));
     },
   };
+}
+
+/**
+ * Offline candidate, not wired to a Worker or application writer. Caller
+ * remains responsible for exact report authority; content hash is not ACL.
+ * Do not fall back to legacy stage on uncertain result.
+ */
+export async function stageVerifiedDurableReportObject(namespace,reportJson) {
+  if (typeof namespace?.getByName !== "function") reject("Private archive binding unavailable.");
+  const {marker,body}=encodeReportObject(reportJson);
+  const stub=namespace.getByName(durableReportShardName(marker.key));
+  if (typeof stub?.stageExactReportObject !== "function") reject("Private archive staging unavailable.");
+  const result=await stub.stageExactReportObject(marker.key,exactBuffer(body));
+  if (!result || typeof result.created!=="boolean" || !(result.bytes instanceof ArrayBuffer) ||
+      !bounded(result.size,MAX_COMPRESSED_BYTES) || result.size!==result.bytes.byteLength ||
+      decodeReportObject(marker,new Uint8Array(result.bytes))!==reportJson) reject();
+  return {marker,created:result.created};
 }
