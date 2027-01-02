@@ -56,6 +56,7 @@ export default async function ExtensionPage({ params }: { params: Promise<{ id: 
   const pageModel = extensionPageModel(product.extension.id, version, scan);
   const decision = pageModel.decision;
   const reportHref = pageModel.reportHref;
+  const evidenceRecordedAt = pageModel.evidenceRecordedAt;
   const inventory = await getPublicInventory().catch(() => null);
   const alternatives = inventory
     ? rankRelatedExtensions(
@@ -139,6 +140,16 @@ export default async function ExtensionPage({ params }: { params: Promise<{ id: 
                 ? product.extension.scan_support_reason || "This package is incompatible with VS Code."
                 : "Check the publisher and release history before installing."}
           </p>
+          {pageModel.hasPublicReport ? (
+            <p className={ui.evidenceDate}>
+              {evidenceRecordedAt ? (
+                <>Analysis recorded <time dateTime={evidenceRecordedAt}>{new Intl.DateTimeFormat("en-US", {
+                  dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+                }).format(new Date(evidenceRecordedAt))} UTC</time>.</>
+              ) : "Analysis date unavailable."}
+              {" "}This is a point-in-time result for this release, not a live safety guarantee. Review the evidence before installing.
+            </p>
+          ) : null}
           {scan ? (
             <Link className={ui.primary} href={reportHref}>
               Read Analysis Report
