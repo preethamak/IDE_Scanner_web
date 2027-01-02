@@ -3,24 +3,21 @@
   outline-offset: 3px;
 }
 .coverage {
-  position: relative;
   width: fit-content;
   max-width: 100%;
 }
 .header .coverage > button {
   font: 500 12px/1.5 var(--mono);
   color: var(--ui-type);
-  cursor: help;
+  cursor: pointer;
   background: transparent;
   padding: 0;
   border: none;
   text-align: left;
 }
 .coverage svg { vertical-align: middle; }
-.coverage [role="tooltip"] {
-  position: absolute;
-  z-index: 5;
-  inset: 100% 0 auto 0;
+.coverageDetails {
+  margin-top: 8px;
   padding: 10px;
   background: var(--ui-panel);
   color: var(--ui-type);

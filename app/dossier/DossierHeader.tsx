@@ -47,12 +47,12 @@ function CoverageHint({ fileCount, scan, verdict }: Pick<Props, "fileCount" | "s
     }
   }
   const providers = [...completed].filter(name => !excluded.has(name)).map(name => name.replaceAll("_", " "));
-  return <div className={styles.coverage} onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)} onBlur={() => setOpen(false)} onKeyDown={event => { if (event.key === "Escape") setOpen(false); }}>
-    <button type="button" aria-describedby={id} onFocus={() => setOpen(true)} onClick={() => setOpen(true)}>
+  return <div className={styles.coverage} onKeyDown={event => { if (event.key === "Escape") setOpen(false); }}>
+    <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(current => !current)}>
       Executable files · {verdict.coverageText} <Info size={13} aria-hidden="true" /><br />
       Required analyzers · {verdict.analyzerStatus}
     </button>
-    <div id={id} role="tooltip" hidden={!open}>
+    <div id={id} className={styles.coverageDetails} hidden={!open}>
       {analyzed ? "Executable files" : "Files"} analyzed: {analyzed?.size ?? fileCount} · Skipped: {skipped}<br />
       Completed analyzers: {providers.join(", ") || "Not reported"}
     </div>
