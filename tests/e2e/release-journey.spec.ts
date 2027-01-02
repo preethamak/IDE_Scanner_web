@@ -170,6 +170,11 @@ test("signed-in profile opens the selected report in a workspace before a team m
   const target = (await action.getAttribute("href"))!;
   const pin = new URL(target, "http://localhost").searchParams;
   await action.click();
+  // The cold dev server may compile the workspace route before its session
+  // and team fixtures are requested. Wait for the exact navigation and
+  // authenticated workspace readiness, then assert the unchanged pin.
+  await expect(page).toHaveURL(url => url.pathname + url.search === target, { timeout: 20_000 });
+  await expect(page.getByRole("button", { name: /First workspace/ })).toBeVisible({ timeout: 20_000 });
   const selected = page.getByRole("region", { name: "Selected release monitoring" });
   await expect(selected).toContainText(`${pin.get("extension")}@${pin.get("version")}`);
   await expect(selected).toContainText(`Scan ${pin.get("scanId")}`);

@@ -186,7 +186,7 @@ export default function NotificationSettings({
       [channel.id]: response.ok
         ? {
             tone: "success",
-            message: `Test delivered to ${provider(channel.kind)}.`,
+            message: `Test accepted by ${provider(channel.kind)}.`,
           }
         : { tone: "error", message: response.error },
     }));
@@ -256,7 +256,7 @@ export default function NotificationSettings({
                   ).length
                 }
               </strong>
-              <small>healthy channels</small>
+              <small>channels with recorded checks</small>
             </div>
           </section>
           {!configured ? (
@@ -292,11 +292,11 @@ export default function NotificationSettings({
                         and above
                       </small>
                     </div>
-                    <em className={styles[health]}>{health}</em>
+                    <em className={styles[health]}>{health === "healthy" ? "checked" : health}</em>
                   </header>
                   <dl>
                     <div>
-                      <dt>Last verified</dt>
+                      <dt>Last recorded check</dt>
                       <dd>{formatTime(channel.last_validated_at)}</dd>
                     </div>
                     <div>
@@ -308,6 +308,12 @@ export default function NotificationSettings({
                       </dd>
                     </div>
                   </dl>
+                  {channel.kind === "email_resend" ? (
+                    <p>
+                      Earlier email checks may only have validated the address.
+                      Use Send test to check current provider acceptance, not inbox receipt.
+                    </p>
+                  ) : null}
                   {channel.last_error ? (
                     <p className={styles.channelError}>
                       <CircleAlert />
@@ -388,8 +394,9 @@ export default function NotificationSettings({
                 <span>Connect a destination</span>
                 <h2>Credentials stay encrypted.</h2>
                 <p>
-                  GuardRails validates each destination before saving it. Secret
-                  values are never returned to the browser.
+                  GuardRails checks each destination before saving it. Email addresses are
+                  saved without sending; use Send test to check provider acceptance.
+                  Secret values are never returned to the browser.
                 </p>
               </header>
               <form onSubmit={submit}>
@@ -505,8 +512,8 @@ export default function NotificationSettings({
                   disabled={!configured || formState === "saving"}
                 >
                   {formState === "saving"
-                    ? "Validating destination…"
-                    : "Validate and connect"}
+                    ? "Saving destination…"
+                    : kind === "email_resend" ? "Save email channel" : "Validate and connect"}
                 </button>
               </form>
             </section>
