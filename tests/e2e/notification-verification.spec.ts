@@ -5,6 +5,7 @@ test("email channel stays untested until an explicit test returns a receipt", as
   const id = "11111111-1111-4111-8111-111111111111";
   const team = "/api/teams/team-1";
   const createdAt = "2027-01-02T12:00:00.000Z";
+  const legacy = { id: "22222222-2222-4222-8222-222222222222", kind: "email_resend", label: "Earlier email", enabled: true, minimum_severity: "MEDIUM", last_validated_at: createdAt, last_error: null, created_at: createdAt };
   let channel: Record<string, unknown> | null = null;
   let testRequests = 0;
   await page.addInitScript(() => localStorage.setItem("guardrails-consent", "denied"));
@@ -23,7 +24,7 @@ test("email channel stays untested until an explicit test returns a receipt", as
         channel = { id, label: "Email alerts", kind: "email_resend", enabled: true, minimum_severity: "MEDIUM", last_validated_at: null, last_error: null, created_at: createdAt };
         return json(channel, 201);
       }
-      return json({ configured: true, channels: channel ? [channel] : [], deliveries: [], digest_deliveries: [] });
+      return json({ configured: true, channels: channel ? [legacy, channel] : [legacy], deliveries: [], digest_deliveries: [] });
     }
     if (path === `${team}/notification-channels/${id}/test` && request.method() === "POST") {
       testRequests++;
@@ -37,6 +38,10 @@ test("email channel stays untested until an explicit test returns a receipt", as
   await page.goto("/workspace");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Notifications", exact: true }).click();
+  const earlier = page.locator("article").filter({ hasText: "Earlier email" });
+  await expect(earlier.getByText("checked", { exact: true })).toBeVisible();
+  await expect(earlier.getByText(/Earlier email checks may only have validated the address/)).toBeVisible();
+  await expect(page.getByText("channels with recorded checks")).toBeVisible();
   await page.getByRole("button", { name: "Email", exact: true }).click();
   await page.getByLabel("Channel name").fill("Email alerts");
   await page.getByLabel("Recipient email").fill("security@example.com");
@@ -53,6 +58,6 @@ test("email channel stays untested until an explicit test returns a receipt", as
   await expect(card.getByText("untested", { exact: true })).toBeVisible();
   await card.getByRole("button", { name: "Send test" }).click();
   await expect(card.getByText("Test accepted by Email.")).toBeVisible();
-  await expect(card.getByText("healthy", { exact: true })).toBeVisible();
+  await expect(card.getByText("checked", { exact: true })).toBeVisible();
   expect(testRequests).toBe(2);
 });

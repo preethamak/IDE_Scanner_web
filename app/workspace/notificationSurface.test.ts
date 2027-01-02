@@ -31,6 +31,9 @@ describe("workspace notifications product surface", () => {
       "Remove this channel?",
       "No delivery channel yet.",
       "Latest delivery",
+      "Last recorded check",
+      "channels with recorded checks",
+      "Earlier email checks may only have validated the address",
     ])
       expect(settings).toContain(copy);
   });

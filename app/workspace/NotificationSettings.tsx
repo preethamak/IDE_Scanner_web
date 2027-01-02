@@ -256,7 +256,7 @@ export default function NotificationSettings({
                   ).length
                 }
               </strong>
-              <small>healthy channels</small>
+              <small>channels with recorded checks</small>
             </div>
           </section>
           {!configured ? (
@@ -292,11 +292,11 @@ export default function NotificationSettings({
                         and above
                       </small>
                     </div>
-                    <em className={styles[health]}>{health}</em>
+                    <em className={styles[health]}>{health === "healthy" ? "checked" : health}</em>
                   </header>
                   <dl>
                     <div>
-                      <dt>Last verified</dt>
+                      <dt>Last recorded check</dt>
                       <dd>{formatTime(channel.last_validated_at)}</dd>
                     </div>
                     <div>
@@ -308,6 +308,12 @@ export default function NotificationSettings({
                       </dd>
                     </div>
                   </dl>
+                  {channel.kind === "email_resend" ? (
+                    <p>
+                      Earlier email checks may only have validated the address.
+                      Use Send test to check current provider acceptance, not inbox receipt.
+                    </p>
+                  ) : null}
                   {channel.last_error ? (
                     <p className={styles.channelError}>
                       <CircleAlert />
