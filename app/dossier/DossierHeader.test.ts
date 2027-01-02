@@ -28,13 +28,16 @@ it.each([
   if (label !== "VS Marketplace") expect(html).not.toContain("VS Marketplace");
 });
 
-it("shows actual executable file counts and only completed analyzers in the coverage tooltip", () => {
+it("shows actual executable file counts and only completed analyzers in the coverage disclosure", () => {
   const html = header("openvsx", {
     executable_candidates: ["a", "b", "c"], analyzed_executable_files: ["a", "c"],
     providers: { rule_engine: { status: "success" }, queued: { status: "pending" }, broken: { status: "complete", error_count: 1 } },
     completed_required_providers: ["syntax"],
   });
-  expect(html).toContain('role="tooltip"');
+  expect(html).toContain('aria-expanded="false"');
+  const panel = html.match(/aria-controls="([^"]+)"/)?.[1];
+  expect(panel).toBeTruthy();
+  expect(html).toContain('id="' + panel + '"');
   expect(html).toContain("Executable files analyzed: 2 · Skipped: 1");
   expect(html).toContain("Completed analyzers: syntax, rule engine");
   expect(html).not.toContain("queued");
