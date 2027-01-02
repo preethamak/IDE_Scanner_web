@@ -35,7 +35,7 @@ export function stagingConfig(input) {
     compatibility_flags: production.compatibility_flags,
     workers_dev: false, preview_urls: false,
     // Cloudflare manages the existing custom domain outside this deployment.
-    assets: { directory: ".open-next/assets", binding: "ASSETS", run_worker_first: true },
+    assets: { directory: ".open-next/assets", binding: "ASSETS", run_worker_first: true, html_handling: "none", not_found_handling: "none" },
     services: [{ binding: "WORKER_SELF_REFERENCE", service: name }],
     d1_databases: [
       { binding: "ABSCISSA_REGISTRY", database_name: "abscissa-registry-staging", database_id: registry, migrations_dir: "d1/migrations-registry" },

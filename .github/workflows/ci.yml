@@ -27,3 +27,26 @@ jobs:
       - name: Run end-to-end and accessibility checks
         run: npm run test:e2e
       - run: npm run build
+      - name: Verify compiled private staging Worker (local only)
+        if: github.event_name == 'pull_request'
+        env:
+          CLOUDFLARE_BUILD: "1"
+          NEXT_PUBLIC_SITE_URL: https://testui.abscissa.dev
+          STAGING_REGISTRY_ID: 11111111-1111-4111-8111-111111111111
+          STAGING_SCAN_DATA_ID: 22222222-2222-4222-8222-222222222222
+          STAGING_ADMIN_USER_IDS: github:1
+          STAGING_REVIEWER_GITHUB_IDS: "2"
+          STAGING_GITHUB_CLIENT_ID: local-fixture-only
+          PUBLIC_REGISTRY_SNAPSHOT_URL: http://127.0.0.1:8766/registry-snapshot.json
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:8766
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: local-test-only
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          node scripts/staging-config.mjs
+          node tests/serve-registry-fixture.mjs &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+          npx opennextjs-cloudflare build --config wrangler.staging.json
+          printf '%s\n' 'registry-snapshot.json' > .open-next/assets/.assetsignore
+          npx wrangler deploy --dry-run --config wrangler.staging.json --outdir "$RUNNER_TEMP/staging-smoke"
+          node scripts/verify-staging-compiled-worker.mjs "$RUNNER_TEMP/staging-smoke"
