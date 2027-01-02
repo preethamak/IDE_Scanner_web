@@ -129,6 +129,15 @@
   line-height: 1.55;
   color: var(--ui-secondary);
 }
+.decision .evidenceDate {
+  border-top: 1px solid var(--ui-line);
+  padding-top: 12px;
+  font-size: 13px;
+}
+.evidenceDate time {
+  color: var(--ui-type);
+  font-variant-numeric: tabular-nums;
+}
 .context {
   max-width: 65ch;
   margin: 18px 0 0;
