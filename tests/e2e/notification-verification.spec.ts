@@ -37,7 +37,7 @@ test("email channel stays untested until an explicit test returns a receipt", as
   });
   await page.goto("/workspace");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Notifications", exact: true }).click();
+  await page.getByRole("navigation", { name: "Workspace settings" }).getByRole("button", { name: "Notifications", exact: true }).click();
   const earlier = page.locator("article").filter({ hasText: "Earlier email" });
   await expect(earlier.getByText("checked", { exact: true })).toBeVisible();
   await expect(earlier.getByText(/Earlier email checks may only have validated the address/)).toBeVisible();
@@ -54,7 +54,7 @@ test("email channel stays untested until an explicit test returns a receipt", as
   await expect(card.getByText("untested", { exact: true })).toBeVisible();
   await page.reload();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Notifications", exact: true }).click();
+  await page.getByRole("navigation", { name: "Workspace settings" }).getByRole("button", { name: "Notifications", exact: true }).click();
   await expect(card.getByText("untested", { exact: true })).toBeVisible();
   await card.getByRole("button", { name: "Send test" }).click();
   await expect(card.getByText("Test accepted by Email.")).toBeVisible();
