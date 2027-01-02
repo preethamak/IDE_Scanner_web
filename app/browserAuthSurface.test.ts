@@ -8,7 +8,6 @@ const read = (file: string) => readFileSync(join(root, file), "utf8");
 describe("Cloudflare-compatible browser auth surfaces", () => {
   it("routes the remaining public and invitation actions through the shared header fallback", () => {
     for (const file of [
-      "app/WatchExtension.tsx",
       "app/ReleaseEventQueue.tsx",
       "app/InvitationAcceptance.tsx",
     ]) {
@@ -18,7 +17,9 @@ describe("Cloudflare-compatible browser auth surfaces", () => {
       expect(source).toContain("headers");
     }
     expect(read("app/TeamDecisionAction.tsx")).toContain("headers: { ...headers,");
-    expect(read("app/WatchExtension.tsx")).toContain("/api/teams/");
+    const profileWatch = read("app/WatchExtension.tsx");
+    expect(profileWatch).toContain("profileWatchAction");
+    expect(profileWatch).not.toMatch(/fetch\(|browserAuthHeaders|\/api\/teams/);
   });
 
   it("passes the shared auth header getter through workspace activity and mutations", () => {
