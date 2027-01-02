@@ -8,6 +8,7 @@ import { ArrowUpRight, BadgeCheck, CalendarClock, CheckCircle2, Search, ShieldAl
 import { useEffect, useMemo, useState } from "react";
 import ExtensionIcon from "@/app/ExtensionIcon";
 import { deriveTrustTier } from "@/lib/trustTiers";
+import { assessmentPresentation } from "@/lib/publicAssessment";
 import type { PublicInventory, PublicInventoryItem } from "@/lib/productData";
 import { addBasketItem, basketStorageKey, type BasketItem } from "@/lib/multiScan/client";
 import styles from "@/app/registry/registry.module.css";
@@ -19,7 +20,21 @@ type InventorySort = "recent" | "severity" | "name";
 // Rendering every report at once produced a ~37,000px page. Page in batches.
 const PAGE_SIZE = 24;
 
-export default function InventoryClient({ inventory, totalCount, resultDescription, initialQuery = "", initialOutcome = "all", initialSeverity = "all", initialSort = "recent" }: { inventory: PublicInventory; totalCount?: number; resultDescription?: string; initialQuery?: string; initialOutcome?: (typeof outcomes)[number]; initialSeverity?: (typeof severities)[number]; initialSort?: InventorySort }) {
+type InventoryProps = { inventory: PublicInventory; totalCount?: number; resultDescription?: string; initialQuery?: string; initialOutcome?: (typeof outcomes)[number]; initialSeverity?: (typeof severities)[number]; initialSort?: InventorySort };
+
+export default function InventoryClient({ filterScope = "page", ...props }: InventoryProps & { filterScope?: "page" | "registry" }) {
+  const { inventory } = props;
+  // Filter by the visible outcome. Preserve immutable evidence for the report link.
+  const displayed = useMemo(() => ({ ...inventory, items: inventory.items.map(item =>
+    assessmentPresentation(item).decision === "incomplete" ? { ...item, [sourceRow]: item, decision: "incomplete" as const } : item) }), [inventory]);
+  if (filterScope === "registry") return <ReportList {...props}/>;
+  return <>
+    <div className={styles.resultMeta}><span>Filters and sorting apply only to this page.</span></div>
+    <ReportList {...props} inventory={displayed} totalCount={props.inventory.items.length}/>
+  </>;
+}
+
+function ReportList({ inventory, totalCount, resultDescription, initialQuery = "", initialOutcome = "all", initialSeverity = "all", initialSort = "recent" }: InventoryProps) {
   const router = useRouter();
   const [query, setQuery] = useState(initialQuery);
   const [outcome, setOutcome] = useState<(typeof outcomes)[number]>(initialOutcome);
@@ -95,19 +110,26 @@ export default function InventoryClient({ inventory, totalCount, resultDescripti
 
 function RegistryCard({item,onAdd,signedIn}:{item:PublicInventoryItem;onAdd:()=>void;signedIn:boolean}) {
   const tier = deriveTrustTier({ decision: item.decision === "incomplete" ? null : item.decision, analysis_status: "complete" });
-  const decision = tier.tier === "unanalyzed" ? labels.incomplete : title(tier.label);
+  const decision = item.decision === "review" ? "Review required"
+    : tier.tier === "unanalyzed" ? labels.incomplete : title(tier.label);
+  const assessment = assessmentPresentation(item);
   const profileHref = item.registry === "openvsx" ? `/extensions/open-vsx/${encodeURIComponent(item.extension_id)}` : `/extensions/${encodeURIComponent(item.extension_id)}`;
   // Published Marketplace rows can open the exact immutable scan. Open VSX
   // still uses its marketplace-specific profile; do not infer a cross-registry report URL.
-  const exactReport = item.registry === "openvsx" ? null : selectPublishedSpotlight([item]);
+  const exactReport = item.registry === "openvsx" ? null : selectPublishedSpotlight([reportEvidence(item)]);
   return <article className={styles.card}>
     <header><Link href={profileHref} prefetch={false} aria-label={`Open ${item.display_name} extension profile`}><ExtensionIcon iconUrl={item.icon_url} publisher={item.publisher} name={item.display_name}/><div><strong title={item.display_name}>{item.display_name}{item.publisher_verified?<BadgeCheck aria-label="Verified publisher"/>:null}</strong><span>{item.publisher} · {item.extension_id}</span></div></Link><ArrowUpRight aria-hidden="true"/></header>
-    <div className={`${styles.outcome} ${styles[item.decision]}`}><span>{item.decision === "allow" ? <CheckCircle2/> : <ShieldAlert/>}{decision}</span><small>{title(item.severity)} severity</small></div>
-    <p>{reportSummary(item.decision_reason) || item.description}</p>
+    <div className={`${styles.outcome} ${styles[assessment.decision]}`}><span>{assessment.decision === "allow" ? <CheckCircle2/> : <ShieldAlert/>}{assessment.label || decision}</span>{!assessment.label && <small>{title(item.severity)} severity</small>}</div>
+    <p className={assessment.label ? styles.assessmentNotice : undefined}>{assessment.label ? assessment.reason : reportSummary(item.decision_reason) || item.description}</p>
     <div className={styles.cardFacts}><span><CalendarClock/> Analyzed {shortDate(item.scanned_at)}</span><span><b>{item.coverage_percent}%</b> scan coverage</span></div>
     <footer><span>Version <code>{item.version}</code></span><Link href={exactReport?.href ?? profileHref} prefetch={false}>{exactReport ? "View exact report" : "View extension"} <ArrowUpRight aria-hidden="true"/></Link></footer>
     <button type="button" className={styles.addToBatch} onClick={onAdd}>{signedIn ? "Add to batch" : "Sign in to add to batch"}</button>
   </article>;
+}
+
+const sourceRow = Symbol("sourceRow");
+function reportEvidence(row: PublicInventoryItem & { [sourceRow]?: PublicInventoryItem }) {
+  return row[sourceRow] ?? row;
 }
 
 function title(value:string){return value.toLowerCase().replace(/^./,letter=>letter.toUpperCase())}

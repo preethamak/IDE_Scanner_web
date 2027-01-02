@@ -13,7 +13,6 @@ import styles from "@/app/registry/registry.module.css";
 const popular = ["GitHub Copilot", "Cline", "Continue", "ESLint", "Docker"];
 
 const HISTORY_PAGE_SIZE = 24;
-const INVENTORY_PAGE_SIZE = 240;
 const outcomes = new Set(["all", "allow", "review", "block", "incomplete"]);
 const severities = new Set(["all", "critical", "high", "medium", "low", "info"]);
 const sorts = new Set(["recent", "severity", "name"]);
@@ -21,6 +20,7 @@ const sorts = new Set(["recent", "severity", "name"]);
 export default async function ExtensionRegistryPage({ searchParams }: { searchParams: Promise<{ q?: string; view?: string; page?: string; retry?: string; filter?: string; outcome?: string; severity?: string; sort?: string }> }) {
   const { q, view, page: rawPage, retry, filter, outcome: rawOutcome, severity: rawSeverity, sort: rawSort } = await searchParams;
   const historyView = view === "history";
+  const INVENTORY_PAGE_SIZE = historyView ? 1 : 24;
   const page = Math.max(1, Number.parseInt(rawPage || "1", 10) || 1);
   const initialQuery = String(filter || "").trim();
   const initialOutcome = outcomes.has(rawOutcome || "") ? rawOutcome as "all" | "allow" | "review" | "block" | "incomplete" : "all";
@@ -39,7 +39,9 @@ export default async function ExtensionRegistryPage({ searchParams }: { searchPa
   const history = historyView ? await getPublicAnalysisHistory(HISTORY_PAGE_SIZE, (page - 1) * HISTORY_PAGE_SIZE) : null;
   const reportInventory = history ? { ...inventory, items: history.items } : inventory;
   const reviewCount = inventory.totals.review + inventory.totals.blocked;
-  const spotlight = selectPublishedSpotlight(inventory.items);
+  // Keep historical reports linkable on their cards without featuring them as current.
+  const spotlight = selectPublishedSpotlight(inventory.items.filter(item =>
+    item.assessment_current !== false && item.report_notice_availability !== "unavailable"));
   const freshness = publishedAnalysisAge(inventory.totals.lastScannedAt);
   const pageParams = new URLSearchParams();
   if (q) pageParams.set("q", q);
@@ -74,7 +76,7 @@ export default async function ExtensionRegistryPage({ searchParams }: { searchPa
     {unavailable ? <section className={styles.unavailable} role="status"><h2>Registry temporarily unavailable</h2><p>We could not load public reports. This does not mean there are no reports or that an extension is safe.</p>{inventory.lastSuccessfulRefresh ? <p>Last known completed analysis: <time dateTime={inventory.lastSuccessfulRefresh}>{new Date(inventory.lastSuccessfulRefresh).toUTCString()}</time></p> : null}<a href={`/registry?${retryParams}`}>Retry loading reports <ArrowRight /></a><Link href="/status">View service status</Link></section> : <section className={[styles.snapshot,"gr:grid gr:grid-cols-2 gr:md:grid-cols-[1fr_1fr_1fr_1.3fr] gr:gap-x-4"].join(" ")} aria-label="Registry snapshot">
       <div><span>Extensions</span><strong>{inventory.totals.extensions.toLocaleString()}</strong><small>current public reports</small></div>
       <div><span>Versions checked</span><strong>{(metrics.exact_releases_analyzed ?? inventory.totals.releases).toLocaleString()}</strong><small>published reports</small></div>
-      <div><span>Needs attention</span><strong>{reviewCount.toLocaleString()}</strong><small>review or block</small></div>
+      <div><span>Needs attention</span><strong>{inventory.assessmentAvailability === "unavailable" ? "Unavailable" : reviewCount.toLocaleString()}</strong><small>{inventory.assessmentAvailability === "unavailable" ? "Notice status could not be verified" : "review or block"}</small></div>
       <div><span>Last published analysis</span><strong className={freshness.recent ? styles.freshValue : styles.staleValue}>{freshness.label}</strong><small>Age of the newest report shown here. <Link href="/status">Check service status</Link></small></div>
     </section>
 
