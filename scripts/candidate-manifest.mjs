@@ -121,3 +121,14 @@ export function readCandidateManifest(content, expectedSha, expectedBuild = null
   if (manifest.candidates.some(item => !changeValues.has(item.change))) throw new Error("Invalid candidate manifest change classification.");
   return { ...manifest, candidates: items.map((item, index) => ({ ...item, change: manifest.candidates[index].change })) };
 }
+
+/** Current metadata admission only. Historic plans may still be compared. */
+export function candidateManifestIsFresh(manifest, cutoff) {
+  const generated=typeof manifest?.generated_at==="string"?Date.parse(manifest.generated_at):NaN;
+  const cutoffMs=typeof cutoff==="string"?Date.parse(cutoff):NaN;
+  return Number.isFinite(generated)&&Number.isFinite(cutoffMs)
+    && new Date(generated).toISOString()===manifest.generated_at
+    && new Date(cutoffMs).toISOString()===cutoff
+    && manifest.generated_at.slice(0,10)===cutoff.slice(0,10)
+    && generated<=cutoffMs&&cutoffMs-generated<=24*60*60*1000;
+}
