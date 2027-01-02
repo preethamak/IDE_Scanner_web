@@ -19,7 +19,7 @@ export const extensionProfileIds = [
 ] as const;
 
 export { publicReleasePath } from "@/lib/seoPublication.mjs";
-import { publicReleasePath, isIndexablePublicScan } from "@/lib/seoPublication.mjs";
+import { publicReleasePath, hasIndexableCoverage, isIndexablePublicScan } from "@/lib/seoPublication.mjs";
 
 export function isIndexablePublicRelease(scan: Record<string, unknown> | null | undefined) {
   return isIndexablePublicScan(scan);
@@ -40,7 +40,7 @@ export const getDiscoverablePublicReleases = unstable_cache(async () => {
   const results = await Promise.all(extensionProfileIds.map(async (id) => {
     const item = inventory.items
       .filter((row) => row.extension_id.toLowerCase() === id.toLowerCase()
-        && isConcreteVersion(row.version) && row.public_outcome !== "incomplete")
+        && isConcreteVersion(row.version) && row.public_outcome !== "incomplete" && hasIndexableCoverage(row))
       .sort((left, right) => right.scanned_at.localeCompare(left.scanned_at))[0];
     if (!item) return null;
 

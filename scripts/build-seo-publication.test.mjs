@@ -112,3 +112,20 @@ it("excludes explicit artifact identity contradictions from the sitemap without 
   expect(sections[0][1].entryCount).toBe(1);
   expect(sections[1][1].map(row => row.scanId)).toEqual(["scan-4"]);
 });
+
+it("excludes complete-labeled scans with incomplete provider or contradictory coverage evidence", () => {
+  const input = snapshot(7);
+  const changes = [
+    { required_providers_complete: false },
+    { analysis_coverage: { required_providers_complete: false } },
+    { analysis_coverage: { coverage_percent: 99 } },
+    { analysis_coverage: { executable_file_coverage_percent: 99 } },
+    { coverage_percent: 99 },
+    { analysis_coverage: { required_providers_complete: true, executable_file_coverage_percent: 100 } },
+  ];
+  changes.forEach((change, i) => Object.assign(input.products["publisher.extension-" + i].scans[0].scan, change));
+  input.inventory.items[6].required_providers_complete = false;
+  const sections = buildSeoPublicationSections(input);
+  expect(sections[0][1].entryCount).toBe(1);
+  expect(sections[1][1].map(row => row.scanId)).toEqual(["scan-5"]);
+});
