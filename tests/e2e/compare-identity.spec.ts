@@ -1,3 +1,4 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Route } from "@playwright/test";
 
 const product = (id = "example.first") => ({
@@ -165,3 +166,39 @@ test("comparison carries the exact target report through workspace sign-in", asy
   const next = new URL(accountHref!, "https://example.test").searchParams.get("next");
   expect(next).toBe(`/workspace?intent=monitor&extension=example.first&version=3.0.0&scanId=${scanId}`);
 });
+
+for (const [width, colorScheme] of [[1366, "dark"], [390, "light"]] as const) {
+  test(`comparison results keep the route's dark palette at ${width}px (${colorScheme} preference)`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme });
+    await page.route("**/api/extensions/example.first", route => route.fulfill({ json: product() }));
+    await page.route("**/api/extensions/example.first/compare?*", route => route.fulfill({ json: {
+      ...comparison("2.0.0", "3.0.0"),
+      from: { scan_id: "aaaaaaaa-0000-4000-8000-000000000002", assessment_state: "corrected", report_notice: { public_note: "Fixture correction" }, decision: "review", coverage_percent: 80 },
+      to: { scan_id: "aaaaaaaa-0000-4000-8000-000000000001", assessment_state: "current", decision: "allow", coverage_percent: 100 },
+    } }));
+    await page.goto("/compare?extension=example.first");
+    await page.getByRole("button", { name: "Compare releases" }).click();
+    const result = page.getByRole("region", { name: /First extension/ });
+    await expect(result).toBeVisible();
+    await result.screenshot({ path: testInfo.outputPath("comparison-result.png") });
+    const colors = await result.evaluate(element => {
+      const nodes = [element, ...element.querySelectorAll(".releaseCard, .releaseCard dl div, .delta, .deltaGroup, .comparisonUnavailable, .releasePairArrow, .comparisonNext a")];
+      return nodes.map(node => ({ background: getComputedStyle(node).backgroundColor, foreground: getComputedStyle(node).color, label: node.className }));
+    });
+    console.log("Comparison palette", JSON.stringify(colors));
+    for (const { background, label } of colors) {
+      const match = background.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      expect(match, label).not.toBeNull();
+      if (match![4] === "0") continue;
+      expect(Math.max(...match!.slice(1, 4).map(Number)), label).toBeLessThan(100);
+    }
+    await expect(result.getByText("Fixture correction")).toBeVisible();
+    await expect(result.getByRole("link", { name: "Monitor this version" })).toBeVisible();
+    await result.getByRole("button", { name: "Show all 9 available changes" }).click();
+    await expect(result.getByText("changed-9.js")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    const accessibility = await new AxeBuilder({ page }).include(".comparisonResult").withTags(["wcag2a", "wcag2aa"]).analyze();
+    expect(accessibility.violations.filter(violation => violation.impact === "serious" || violation.impact === "critical")).toEqual([]);
+  });
+}

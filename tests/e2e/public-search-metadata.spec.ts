@@ -13,6 +13,14 @@ test("publishes exact-release metadata and rejects missing release URLs", async 
   expect(missing.status()).toBe(404);
 });
 
+test("keeps a partial exact-release summary inspectable but excluded from indexing", async ({ request }) => {
+  const release = await request.get("/extensions/e2e.partial-seo-evidence/versions/1.0.0", { headers: { "user-agent": "Googlebot" } });
+  expect(release.status()).toBe(200);
+  const html = await release.text();
+  expect(html).toContain('rel="canonical" href="https://abscissa.dev/extensions/e2e.partial-seo-evidence/versions/1.0.0"');
+  expect(html).toMatch(/name="robots" content="noindex[^"]*follow/);
+});
+
 test("compare and monitor have a primary heading in the initial HTML", async ({ request }) => {
   const [compare, monitor] = await Promise.all([request.get("/compare"), request.get("/monitor")]);
   expect(compare.status()).toBe(200);

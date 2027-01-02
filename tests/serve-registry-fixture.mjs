@@ -69,6 +69,12 @@ const profilePairRows = ["1.0.0", "2.0.0"].map((version, index) => ({
   decision: "review", public_outcome: "review", required_providers_complete: true,
 }));
 const profilePairVersions = profilePairRows.map(row => ({ version: row.version, registry: "vs-marketplace", is_latest: row.version === "2.0.0" }));
+// Local-only contradictory metadata: an otherwise completed public summary
+// with partial coverage must remain inspectable but not indexable.
+const partialId = "e2e.partial-seo-evidence";
+const partialExtension = { ...exactMonitorExtension, id: partialId, name: "partial-seo-evidence", display_name: "Partial SEO Evidence Fixture", latest_version: "1.0.0" };
+const partialSummary = { ...profilePairRows[0], extension_id: partialId, scan_id: "55555555-5555-4555-8555-555555555555", coverage_percent: 99,
+  artifact_identity: { registry: "vs-marketplace", extension_id: partialId, version: "1.0.0" } };
 const fixtureBody = JSON.stringify(fixture);
 createServer((request, response) => {
   if (request.url === "/health") { response.writeHead(200); response.end("ready"); return; }
@@ -81,7 +87,7 @@ createServer((request, response) => {
   }
   if (request.url === "/summary.json") {
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ inventory: { ...inventory, items: [...inventory.items, brokenSummary, openVsxSummary, exactMonitorSummary, ...profilePairRows] }, catalog: [...catalog, guest, brokenExtension, openVsxExtension, exactMonitorExtension, profilePairExtension].map(item => ({ ...item, latest_scan: null })), versionsByExtension: { [profilePairId]: profilePairVersions } }));
+    response.end(JSON.stringify({ inventory: { ...inventory, items: [...inventory.items, brokenSummary, openVsxSummary, exactMonitorSummary, ...profilePairRows, partialSummary] }, catalog: [...catalog, guest, brokenExtension, openVsxExtension, exactMonitorExtension, profilePairExtension, partialExtension].map(item => ({ ...item, latest_scan: null })), versionsByExtension: { [profilePairId]: profilePairVersions, [partialId]: [{ version: "1.0.0", is_latest: true }] } }));
     return;
   }
   if (request.method !== "GET" || request.url !== "/registry-snapshot.json") { response.writeHead(404); response.end(); return; }

@@ -61,8 +61,8 @@ commit. Its generated_at must be strict UTC ISO, no future time, on the
 same UTC quota day and no more than 24 hours before the fresh cutoff. A
 UTC reset requires newly observed and pinned candidate metadata. `inventory` must be independently attested (`scopeVerified:true`),
 same cutoff `asOf`, exact `archiveScopeSha256` and candidate
-`manifestSha256`, `releases` array up to 10k of exact known registry,
-extensionId, version, scannerBuild. This is coverage inventory, not artifact
+`manifestSha256`, `releases` array up to 50k of exact known registry,
+extensionId, version, scannerBuild. The independent 50k review-input ceiling allows 10k IDs plus multiple historical release/build generations; it does not increase the 10k candidate limit, provider quota, archive caps or 1k wave cap. Above that limit, fail closed with an explicit reason rather than silently dropping historical rows. This is coverage inventory, not artifact
 provenance, ACL or publication evidence. The planner suppresses only exact
 covered release tuples, prioritizes uncovered distinct lowercase logical IDs across providers over
 version/build/provider refresh. A previously covered logical ID in another

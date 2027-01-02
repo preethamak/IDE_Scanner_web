@@ -88,7 +88,7 @@ describe("search discovery", () => {
       ["mongodb.mongodb-vscode", "4.0.0", "wrong-registry"],
     ];
     const items = rows.map(([extension_id, version, scan_id]) => ({
-      extension_id, version, scan_id, artifact_sha256: digest, scanned_at: reportDate,
+      extension_id, version, scan_id, artifact_sha256: digest, coverage_percent: 100, scanned_at: reportDate,
     }));
     registryReads.getPublicInventory.mockResolvedValue({
       items,
@@ -102,6 +102,7 @@ describe("search discovery", () => {
       scan: {
         id: version === "3.0.0" ? "new-publication" : rows.find((row) => row[1] === version)?.[2],
         analysis_status: "complete",
+        coverage_percent: 100,
         artifact_sha256: digest,
         assessment_current: version !== "2.0.0",
         artifact_identity: { registry: version === "4.0.0" ? "openvsx" : "vs-marketplace" },
@@ -140,18 +141,37 @@ describe("canonical exact release metadata identity", () => {
     const id = "Publisher.tool", version = "1.0.0";
     registryReads.getPublicVersionSummary.mockResolvedValue({
       extension: { id, display_name: "Tool", registry: "vs-marketplace" },
-      scan: { id: "published-scan", artifact_sha256: digest, analysis_status: "complete",
+      scan: { id: "published-scan", artifact_sha256: digest, analysis_status: "complete", coverage_percent: 100,
         artifact_identity: { registry: "vs-marketplace", ...identity } },
     });
     const metadata = await generateReleaseMetadata({ params: Promise.resolve({ id, version }) });
     expect(metadata.alternates?.canonical).toBe("/extensions/Publisher.tool/versions/1.0.0");
     expect(metadata.robots).toMatchObject({ index: false });
   });
+  it.each([
+    { coverage_percent: 99 },
+    { coverage_percent: undefined },
+    { coverage_percent: "100" },
+    { required_providers_complete: false },
+    { analysis_coverage: { required_providers_complete: false } },
+    { analysis_coverage: { coverage_percent: 99 } },
+    { analysis_coverage: { executable_file_coverage_percent: 99 } },
+  ])("keeps incomplete coverage out of exact release search results %j", async (coverage) => {
+    const id = "Publisher.tool", version = "1.0.0";
+    registryReads.getPublicVersionSummary.mockResolvedValue({
+      extension: { id, display_name: "Tool", registry: "vs-marketplace" },
+      scan: { id: "published-scan", artifact_sha256: digest, analysis_status: "complete",
+        artifact_identity: { registry: "vs-marketplace" }, coverage_percent: 100, ...coverage },
+    });
+    const metadata = await generateReleaseMetadata({ params: Promise.resolve({ id, version }) });
+    expect(metadata.alternates?.canonical).toBe("/extensions/Publisher.tool/versions/1.0.0");
+    expect(metadata.robots).toMatchObject({ index: false, follow: true });
+  });
   it("does not noindex solely because detached signature verification is unsupported", async () => {
     const id = "Publisher.tool", version = "2.0.0";
     registryReads.getPublicVersionSummary.mockResolvedValue({
       extension: { id, display_name: "Tool", registry: "vs-marketplace" },
-      scan: { id: "published-scan", artifact_sha256: digest, analysis_status: "complete",
+      scan: { id: "published-scan", artifact_sha256: digest, analysis_status: "complete", coverage_percent: 100,
         artifact_identity: { registry: "vs-marketplace", signature: { verified: false, verification_supported: false } } },
     });
     const metadata = await generateReleaseMetadata({ params: Promise.resolve({ id, version }) });
