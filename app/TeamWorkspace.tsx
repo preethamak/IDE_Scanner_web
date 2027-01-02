@@ -848,13 +848,17 @@ export default function TeamWorkspace(
         );
         throw new Error(error);
       }
+      if (body.ok !== true || typeof body.delivered_at !== "string" ||
+          !Number.isFinite(Date.parse(body.delivered_at))) {
+        throw new Error("Provider acceptance could not be confirmed. Refresh channel status before retrying.");
+      }
       setNotificationChannels((current) =>
         current.map((channel) =>
           channel.id === channelId
             ? {
                 ...channel,
                 last_error: null,
-                last_validated_at: String(body.delivered_at),
+                last_validated_at: body.delivered_at,
               }
             : channel,
         ),

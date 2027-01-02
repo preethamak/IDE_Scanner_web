@@ -162,7 +162,7 @@ export async function POST(request: Request, context: Context) {
     if (provider === "cloudflare") {
       const state = await getWorkspaceState(id);
       const createdAt = nowIso();
-      const channel = { id: newId(), kind, label, enabled: true, minimum_severity: severity, last_validated_at: createdAt, last_error: null, created_at: createdAt, target: sealCloudflareTarget(target, runtimeEnv("MONITORING_ENCRYPTION_KEY")) };
+      const channel = { id: newId(), kind, label, enabled: true, minimum_severity: severity, last_validated_at: kind === "email_resend" ? null : createdAt, last_error: null, created_at: createdAt, target: sealCloudflareTarget(target, runtimeEnv("MONITORING_ENCRYPTION_KEY")) };
       state.channels.push(channel);
       await saveState(id, state);
       const safeChannel = safeCloudflareRow(channel, channelKeys);
@@ -176,7 +176,7 @@ export async function POST(request: Request, context: Context) {
         label,
         target_encrypted: encryptTarget(target),
         minimum_severity: severity,
-        last_validated_at: new Date().toISOString(),
+        last_validated_at: kind === "email_resend" ? null : new Date().toISOString(),
       })
       .select(
         "id,kind,label,enabled,minimum_severity,last_validated_at,last_error,created_at",

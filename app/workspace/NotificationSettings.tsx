@@ -186,7 +186,7 @@ export default function NotificationSettings({
       [channel.id]: response.ok
         ? {
             tone: "success",
-            message: `Test delivered to ${provider(channel.kind)}.`,
+            message: `Test accepted by ${provider(channel.kind)}.`,
           }
         : { tone: "error", message: response.error },
     }));
@@ -388,8 +388,9 @@ export default function NotificationSettings({
                 <span>Connect a destination</span>
                 <h2>Credentials stay encrypted.</h2>
                 <p>
-                  GuardRails validates each destination before saving it. Secret
-                  values are never returned to the browser.
+                  GuardRails checks each destination before saving it. Email addresses are
+                  saved without sending; use Send test to check provider acceptance.
+                  Secret values are never returned to the browser.
                 </p>
               </header>
               <form onSubmit={submit}>
@@ -505,8 +506,8 @@ export default function NotificationSettings({
                   disabled={!configured || formState === "saving"}
                 >
                   {formState === "saving"
-                    ? "Validating destination…"
-                    : "Validate and connect"}
+                    ? "Saving destination…"
+                    : kind === "email_resend" ? "Save email channel" : "Validate and connect"}
                 </button>
               </form>
             </section>

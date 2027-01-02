@@ -187,7 +187,9 @@ describe("team notification channel configuration", () => {
     expect(output.deliveries[0]).not.toHaveProperty("target");
   });
 
-  it("connects email using its own target field without requiring a webhook URL", async () => {
+  it("connects email using its own target field without requiring a webhook URL or claiming verification", async () => {
+    const insert = vi.fn(() => ({ select: () => ({ single: mocks.single }) }));
+    mocks.from.mockReturnValue({ insert });
     const response = await POST(
       new Request("http://localhost", {
         method: "POST",
@@ -202,6 +204,19 @@ describe("team notification channel configuration", () => {
     );
     expect(response.status).toBe(201);
     expect(mocks.encrypt).toHaveBeenCalledWith("security@example.com");
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ last_validated_at: null }));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("stores an untested Cloudflare email without delivering or exposing its target", async () => {
+    mocks.authenticated.mockResolvedValue({ user: { id: "owner" }, provider: "cloudflare" });
+    const response = await POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({
+      kind: "email_resend", email: "security@example.com", label: "Security email"
+    }) }), { params: Promise.resolve({ id: "team-1" }) });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ kind: "email_resend", last_validated_at: null });
+    const stored = mocks.saveState.mock.calls[0][1].channels[0];
+    expect(stored.last_validated_at).toBeNull();
+    expect(revealCloudflareTarget(stored.target, "fake-cloudflare-route-key")).toBe("security@example.com");
     expect(fetch).not.toHaveBeenCalled();
   });
 });
