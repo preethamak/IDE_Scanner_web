@@ -305,3 +305,31 @@ test("pinned candidate metadata must be valid, not future and on the fresh UTC d
     const result=planDistinctBackfillWave(q);assert.equal(result.reason,"stale-or-invalid-candidate-manifest");
   }
 });
+
+test("10k distinct target can resume with over 10k historical release identities",()=>{
+  const q=waveFixture(), candidates=Array.from({length:10000},(_,rank)=>({extensionId:"fixture.scale-"+rank,version:"2.0.0",source:"marketplace",rank}));
+  q.manifestContent=encodeCandidateManifest(buildCandidateManifest({scannerBuild:q.scannerBuild,candidates,observedAt:q.observation.snapshot.at}));
+  q.manifestSha256=manifestDigest(q.manifestContent);q.inventory.manifestSha256=q.manifestSha256;
+  // 9,999 existing IDs, including 1,001 historical revisions. The last
+  // distinct ID must outrank every previously covered release refresh.
+  q.inventory.releases=candidates.slice(0,9999).map(x=>({extensionId:x.extensionId,registry:"vs-marketplace",version:"1.0.0",scannerBuild:q.scannerBuild}));
+  q.inventory.releases.push(...candidates.slice(0,1001).map(x=>({extensionId:x.extensionId,registry:"vs-marketplace",version:"2.0.0",scannerBuild:q.scannerBuild})));
+  q.observation.archiveShards.forEach(s=>{s.payloadBytes=14000000;s.physicalBytes=18000000;s.objectCount=3438;});
+  const result=planDistinctBackfillWave(q);
+  assert.equal(q.inventory.releases.length,11000);
+  assert.equal(result.status,"review-only");
+  assert.equal(result.alreadyCovered,1001);
+  assert.deepEqual([result.selected[0].extensionId,result.selected[0].reason],["fixture.scale-9999","distinct-id"]);
+  assert.equal(result.selected.length,result.maximum);
+  assert.equal(result.eligibleRemaining,8999-result.maximum);
+  assert.equal(result.activationAuthorized,false);
+  q.inventory.releases.push(q.inventory.releases.at(-1));
+  assert.equal(planDistinctBackfillWave(q).reason,"duplicate-completion-inventory");
+});
+test("oversized offline historical inventory is rejected, never truncated",()=>{
+  const q=waveFixture();
+  q.inventory.releases=Array(50001).fill(q.inventory.releases[0]);
+  const result=planDistinctBackfillWave(q);
+  assert.equal(result.reason,"completion-inventory-review-limit");
+  assert.deepEqual(result.selected,[]);
+});

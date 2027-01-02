@@ -1,6 +1,12 @@
 import { readCandidateManifest, candidateManifestIsFresh } from "../candidate-manifest.mjs";
 import { reviewFreshWaveCapacity } from "./pilot-budget-review.mjs";
 
+// The candidate cap is a distinct-ID cap, not a historical release cap.
+// Bound the offline review input independently: 50k exact rows allow a
+// 10k-ID inventory and four further complete release/build generations.
+// This is a review resource limit, not provider capacity or retention policy.
+const MAX_COMPLETION_RELEASES = 50_000;
+
 // Offline, planning only. This never queues jobs or certifies publications.
 export function planDistinctBackfillWave({ pilotEvidence, observation, now, manifestContent, manifestSha256, scannerBuild, inventory }={}) {
   const blocked = reason => ({status:"blocked",reason,selected:[],activationAuthorized:false,currentHeadroomVerified:false});
@@ -11,8 +17,10 @@ export function planDistinctBackfillWave({ pilotEvidence, observation, now, mani
     if(!candidateManifestIsFresh(manifest,capacity.asOf))
       return blocked("stale-or-invalid-candidate-manifest");
     if(!inventory||inventory.scopeVerified!==true||inventory.asOf!==observation.snapshot.at||
-        inventory.archiveScopeSha256!==capacity.archiveScopeSha256||inventory.manifestSha256!==manifestSha256||!Array.isArray(inventory.releases)||inventory.releases.length>10000)
+        inventory.archiveScopeSha256!==capacity.archiveScopeSha256||inventory.manifestSha256!==manifestSha256||!Array.isArray(inventory.releases))
       return blocked("unverified-completion-inventory");
+    if(inventory.releases.length>MAX_COMPLETION_RELEASES)
+      return blocked("completion-inventory-review-limit");
     // The supplied inventory is an operator attestation about previously
     // covered releases, not a provenance proof. Only an exact current
     // registry/ID/version/build match suppresses a candidate.
