@@ -104,9 +104,79 @@ for (const width of [360, 1366]) {
   });
 }
 
-test("watch releases keeps the extension as the signed-out return target", async ({ page }) => {
+test("profile monitoring pins the exact release through sign-in without writing to a team", async ({ page, request }) => {
+  const data = await (await request.get("http://127.0.0.1:8766/summary.json")).json();
+  const extension = data.catalog.find((item: { id: string }) => item.id === "GitHub.copilot");
+  const published = data.inventory.items.find((item: { extension_id: string; version: string }) => item.extension_id === extension.id && item.version === extension.latest_version);
+  const target = `/workspace?${new URLSearchParams({ intent: "monitor", extension: extension.id, version: published.version, scanId: published.scan_id })}`;
+  const teamWrites: string[] = [];
+  await page.route("**/api/teams/**", route => {
+    if (route.request().method() !== "GET") teamWrites.push(route.request().url());
+    return route.fulfill({ json: {}, status: 403 });
+  });
   await page.goto(profile);
-  await page.getByRole("button", { name: "Watch releases" }).click();
+  const action = page.getByRole("link", { name: "Choose workspace to monitor this release" });
+  await expect(action).toHaveAttribute("href", target);
+  await action.click();
+  await expect(page).toHaveURL(url => url.pathname + url.search === target);
+  await expect(page.getByText(`${extension.id}@${published.version}`, { exact: true })).toBeVisible();
+  const signIn = page.getByRole("link", { name: "Create your workspace" });
+  await expect(signIn).toHaveAttribute("href", `/account?next=${encodeURIComponent(target)}`);
+  await signIn.click();
   await expect(page).toHaveURL(/\/account\?next=/);
-  expect(new URL(page.url()).searchParams.get("next")).toBe(profile);
+  expect(new URL(page.url()).searchParams.get("next")).toBe(target);
+  expect(teamWrites).toEqual([]);
+});
+
+for (const [id, label, target] of [
+  ["e2e.guest-scan", "Choose a release to watch", "/monitor?extension=e2e.guest-scan"],
+  ["e2e.openvsx-profile", "Manage workspace watches", "/monitor"],
+] as const) {
+  test(`${id} reaches monitoring without an inferred exact baseline`, async ({ page }) => {
+    const writes: string[] = [];
+    await page.route("**/api/teams/**", route => {
+      if (route.request().method() !== "GET") writes.push(route.request().url());
+      return route.fulfill({ json: {}, status: 403 });
+    });
+    await page.goto(`/extensions/${id}`);
+    const action = page.getByRole("link", { name: label });
+    await expect(action).toHaveAttribute("href", target);
+    await action.click();
+    await expect(page).toHaveURL(url => url.pathname + url.search === target);
+    await expect(page.getByRole("link", { name: "Create free workspace" })).toHaveAttribute("href", `/account?next=${encodeURIComponent(target)}`);
+    expect(writes).toEqual([]);
+  });
+}
+
+test("signed-in profile opens the selected report in a workspace before a team mutation", async ({ page }) => {
+  const writes: string[] = [];
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/auth/session") return route.fulfill({ json: { user: { id: "fixture-user", email: "fixture@example.test", provider: "cloudflare" } } });
+    if (path === "/api/teams") return route.fulfill({ json: { teams: [
+      { id: "team-1", name: "First workspace", slug: "first", role: "owner" },
+      { id: "team-2", name: "Second workspace", slug: "second", role: "owner" },
+    ] } });
+    if (path.startsWith("/api/teams/")) {
+      if (req.method() !== "GET") { writes.push(path); return route.fulfill({ status: 403, json: {} }); }
+      return route.fulfill({ json: { alerts: [], decisions: [], members: [], items: [], channels: [], deliveries: [], badges: [] } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto(profile);
+  const action = page.getByRole("link", { name: "Choose workspace to monitor this release" });
+  const target = (await action.getAttribute("href"))!;
+  const pin = new URL(target, "http://localhost").searchParams;
+  await action.click();
+  const selected = page.getByRole("region", { name: "Selected release monitoring" });
+  await expect(selected).toContainText(`${pin.get("extension")}@${pin.get("version")}`);
+  await expect(selected).toContainText(`Scan ${pin.get("scanId")}`);
+  await expect(selected.getByRole("button", { name: "Monitor this release" })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await page.getByRole("button", { name: /First workspace/ }).click();
+  await page.getByRole("option", { name: /Second workspace/ }).click();
+  await expect(page.getByRole("button", { name: /Second workspace/ })).toBeVisible();
+  await expect(selected.getByRole("button", { name: "Monitor this release" })).toBeEnabled();
+  expect(writes).toEqual([]);
 });
