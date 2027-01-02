@@ -31,7 +31,7 @@ d1_recovery_read_json() {
   if ! err=$(mktemp); then return 1; fi
   if out=$(npx wrangler d1 execute "$database" --remote --json --command "$query" 2>"$err"); then
     rm -f "$err"
-    if ! node -e 'try {const d=JSON.parse(require("fs").readFileSync(0,"utf8"));if(!Array.isArray(d)||d.length!==1||d[0]?.success===false||!Array.isArray(d[0]?.results))process.exit(1);}catch{process.exit(1)}' <<< "$out"; then return 1; fi
+    if ! node -e 'try {const d=JSON.parse(require("fs").readFileSync(0,"utf8"));if(!Array.isArray(d)||d.length!==1||d[0]?.success!==true||!Array.isArray(d[0]?.results))process.exit(1);}catch{process.exit(1)}' <<< "$out"; then return 1; fi
     printf '%s' "$out"
     return 0
   fi
