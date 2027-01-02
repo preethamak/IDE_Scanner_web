@@ -111,16 +111,6 @@
 .feedbackLauncher:hover { background: var(--ui-raised); }
 .feedbackLauncher span { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
 .feedbackLauncher svg { width:18px; }
-@media (max-width: 760px) {
-  :global(body:has([aria-label="Analytics cookie consent"])) .feedbackLauncher { bottom: 192px; }
-}
-@media (min-width: 761px) and (max-width: 980px) {
-  :global(body:has([aria-label="Analytics cookie consent"])) .feedbackLauncher { bottom: 110px; }
-}
-@media (min-width: 981px) {
-  :global(body:has([aria-label="Analytics cookie consent"])) .feedbackLauncher { bottom: 84px; }
-}
-
 .feedbackOverlay {
   position: fixed;
   z-index: 100;
@@ -306,15 +296,9 @@
   font-size: 13px;
 }
 
-/* Slim full-width bar. A floating card here used to sit on top of pricing and
-   trust content in the bottom-right corner; a bar keeps page content readable
-   and gives both choices equal visual weight. */
+/* A normal-flow optional analytics region follows the page. It must
+   never appear over an in-progress interaction during client hydration. */
 .consentBanner {
-  position: fixed;
-  z-index: 90;
-  right: 0;
-  bottom: 0;
-  left: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
