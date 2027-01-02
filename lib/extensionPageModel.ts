@@ -34,7 +34,13 @@ export function scanDecision(value: unknown): ExtensionPageModel["decision"] {
 // Only show an explicit timestamp supplied by the published scan, never a
 // catalog update, report retrieval time, or inferred freshness estimate.
 function recordedAt(value: unknown): string | null {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](0\d|1[0-4]):([0-5]\d))$/.exec(value);
+  if (!match || (match[2] === "14" && match[3] !== "00")) return null;
+  // Date.parse normalizes certain impossible calendar dates rather than
+  // rejecting them. Validate the original local day before applying offset.
+  const day = new Date(`${match[1]}T00:00:00Z`);
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== match[1]) return null;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
